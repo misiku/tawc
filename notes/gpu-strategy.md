@@ -321,6 +321,29 @@ function); ours is smaller because the macro generates the assembly.
 **Upstream PRs worth re-evaluating if we push further on vkcube:**
 - PR #604: Mali `currentExtent` fix, `maxImageExtent` raise, opaque alpha support
 
+### ColorOS/OxygenOS vendor ANativeWindow extension (2026-12-04)
+
+OnePlus' Android 16 system `/system/lib64/libvulkan.so` (OPD2413,
+Adreno 830) appends five function pointers to its `ANativeWindow`
+after `cancelBuffer` — offsets 192..224, `sizeof` 232 vs AOSP's 192.
+Its swapchain setup calls them on whatever window it is handed.
+libhybris's `BaseNativeWindow` inherits the AOSP layout, so those
+offsets were its subclass data; `vkcube` SIGSEGV'd by executing a heap
+pointer right after acking the first `xdg_toplevel.configure` (the
+window stayed on its last frame, which reads as "drew once then
+froze").
+
+Fix: `deps/android-headers-patches/01-tawc-vendor-anw-ext.patch`
+appends five slots; `scripts/build-libhybris.sh` applies it
+idempotently (the android-headers pin is unchanged). `BaseNativeWindow`
+installs safe stubs in `hybris/platforms/common/nativewindowbase.cpp`;
+the first slot (+200) gates the vendor's undocumented frame-rate/game
+tuning, and returning non-zero skips it. The AOSP prefix stays
+ABI-identical and `common.version` becomes 232 (AOSP consumers ignore
+the trailing slots). Verified on the OnePlus Pad 2: vkcube presents at
+display cadence; the same patch is harmless on devices whose libvulkan
+only knows the AOSP layout.
+
 ## Desktop GL: gl4es evaluated and rejected (2026-07-06)
 
 [ptitSeb/gl4es](https://github.com/ptitSeb/gl4es) (desktop GL → GLES2

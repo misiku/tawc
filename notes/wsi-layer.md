@@ -18,11 +18,23 @@ the in-rootfs `bash -lc` on every entry — no on-disk profile.d state:
 WAYLAND_DISPLAY=/usr/share/tawc/wayland-0
 XDG_RUNTIME_DIR=/tmp
 LD_LIBRARY_PATH=/usr/lib/hybris/gl-shims:/usr/lib/hybris
-HYBRIS_EGLPLATFORM=wayland
+HYBRIS_EGLPLATFORM=auto
 DISPLAY=:0
 SDL_VIDEODRIVER=wayland,x11
 GDK_GL=gles:always
 ```
+
+`auto` (new in the fork) makes libhybris choose the EGL platform from
+the client libraries already mapped in the process: a non-NULL native
+display with `libX11.so.6` loaded and `libwayland-client.so.0` absent
+selects `x11`; everything else selects `wayland`. Plain
+`eglGetDisplay(XlibDisplay*)` X11 clients (es2gears_x11, glmark2-x11)
+therefore work without a per-entry override; before this, the forced
+`wayland` platform made libhybris treat the Xlib `Display*` as a
+`wl_display*` and crash in `wl_display_get_registry`. The compiled
+default stays upstream's `null`, so non-TAWC users are unaffected. A
+Wayland-linked app that renders through X11 is still ambiguous — set
+`HYBRIS_EGLPLATFORM=x11` per entry.
 
 `/usr/lib/hybris/gl-shims` holds the GL shim libraries — copied into
 the rootfs at install time by `TawcInstaller` /

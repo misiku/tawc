@@ -170,6 +170,15 @@ of the box.
 
   **Wine-game shakedown remains future work** — left for when a
   specific Wine workload becomes interesting.
+- **X11 EGL platform auto-selection (2026-12-04).** `HYBRIS_EGLPLATFORM=auto`
+  (RootfsEnv's new default) resolves to `x11` when the process has
+  `libX11.so.6` mapped and no `libwayland-client.so.0`, otherwise
+  `wayland`. Plain `eglGetDisplay(XlibDisplay*)` clients (es2gears_x11,
+  glmark2-x11) therefore work from a normal TAWC spawn; the previous
+  forced `wayland` platform made libhybris treat the Xlib `Display*` as
+  a `wl_display*` and SIGSEGV in `wl_display_get_registry`. Explicit
+  `HYBRIS_EGLPLATFORM` still wins, and
+  `eglGetPlatformDisplay(EGL_PLATFORM_X11_KHR)` is unchanged.
 - **TAWC-DRI v0.3 — server→client event channel (2026-07-06).** Fixed
   the resize regression where every X11 GL client that outlived the
   compositor's initial window resize composited solid black: the

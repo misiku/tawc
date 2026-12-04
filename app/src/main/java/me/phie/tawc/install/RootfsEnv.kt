@@ -93,7 +93,13 @@ internal object RootfsEnv {
                 // deps/libhybris/hybris/{egl/ws.c, vulkan/ws.c, common/hooks.c})
                 // already point at where [LibhybrisInstallProvider] copies the
                 // plugin tree. Build-time bake > per-entry env override.
-                put("HYBRIS_EGLPLATFORM", "wayland")
+                // "auto" lets the libhybris fork pick x11 vs wayland from
+                // the mapped client libraries (X11 EGL clients such as
+                // es2gears_x11 pass an Xlib Display* and must not be
+                // treated as Wayland). Wayland clients still win the
+                // common case; a per-entry HYBRIS_EGLPLATFORM override
+                // always takes precedence. See notes/wsi-layer.md.
+                put("HYBRIS_EGLPLATFORM", "auto")
                 // GTK uses libhybris GLES (→ AHB) instead of falling back to
                 // its software/cairo path (→ wl_shm, optionally magenta-tinted —
                 // see Settings.tintBuffersByType). See
