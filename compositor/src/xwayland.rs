@@ -961,6 +961,12 @@ fn associate_x11_surface(state: &mut TawcState, surface: X11Surface) -> bool {
     };
     state.desktop.assign_surface_to_host(wl.clone(), host.clone());
     state.desktop.ensure_x11_window(wl, surface.clone());
+    // A window can map before its host's Activity registers, in which
+    // case map_window_request's configure had no size to apply and fell
+    // back to the client's own geometry. Now that the surface is bound
+    // to a host, send the real size (no-op until the host registers —
+    // reconfigure_all_toplevels covers that later).
+    configure_x11_toplevel_for_host(state, &surface, &host, None);
     state.toplevels_changed = true;
     state.sync_desktop_hosts();
     if spawn_activity {
