@@ -413,7 +413,10 @@ X11/GLX only; single-global-context (not thread-safe). Old-GL-on-X11
 apps alone aren't worth shipping a layer for. The modern-GL gap on
 Vulkan 1.1 devices is instead
 [plans/gl-on-gles-translator.md](../plans/gl-on-gles-translator.md);
-zink remains the endgame on Vulkan 1.3+ hardware.
+zink remains the endgame on Vulkan 1.3+ hardware. On the current Adreno
+830 device Zink initializes and presents windowed GL on Wayland and on
+X11 EGL once the window config is RGBA-ordered to match the vendor
+WSI's RGBA_8888 AHBs — see [libhybris-zink.md](libhybris-zink.md).
 
 Durable facts from the spike, useful to any GL-on-GLES front-end:
 

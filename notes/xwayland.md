@@ -423,6 +423,12 @@ spawning Xwayland. That is where the compositor mkdirs `.X11-unix/`,
 
 - **GLAMOR / GLX / DRI3.** Disabled in the bionic baseline. See
   Phase 2 below for the AHB-passthrough plan that replaces them.
+  Client-side **EGL on X11** is still available: with the
+  `libhybris-zink` backend Mesa's X11 EGL platform runs Kopper-Zink
+  (`LIBGL_KOPPER_DRI2=1`) and presents through libhybris's
+  `vkCreateXcbSurfaceKHR`/TAWC-DRI, so no GLAMOR/DRI3 is involved
+  (`notes/libhybris-zink.md` "EGL on X11"). GLX itself remains
+  unavailable because the server has no GLX extension.
 - **MIT-MAGIC-COOKIE auth.** Single-user on-device server; any client
   can use `:0` without auth.
 - **XDMCP, secure-rpc, xselinux, xinerama, xres, xv, xshmfence-as-futex,

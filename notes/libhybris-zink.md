@@ -1,17 +1,25 @@
 # libhybris + Zink backend
 
-**Status:** implemented end-to-end as the `LIBHYBRIS_ZINK` graphics
-backend (`libhybris-zink` wire key). All the in-tree plumbing works:
-the patched Mesa loads, the env routing reaches Zink, libhybris's
-Vulkan is dlopened. **Currently blocked on hardware** — every Adreno
-device we have access to ships a Vulkan 1.1 vendor driver, and Zink
-requires `VK_KHR_dynamic_rendering` (a Vulkan 1.3 promotion). Will
-"just work" on devices whose vendor driver exposes Vulkan 1.3+; until
-then, Zink fails to init at the physical-device feature gate and Mesa
-silently falls back to llvmpipe. The integration test
-(`tests/integration/tests/libhybris_zink.rs::test_eglinfo_reports_zink_renderer`)
-is the tripwire — it'll flip to passing the day a device with newer
-Adreno lands.
+**Status:** windowed GL works on Vulkan 1.3 hardware, on **Wayland and
+X11 (EGL)**. On OnePlus Pad 2 (Adreno 830, vendor Vulkan 1.3.284) Zink
+initializes and presents through the Android-WSI AHB swapchain;
+`es2gears_wayland`, `glmark2-es2-wayland`, `es2gears_x11` and desktop
+GL 3.3 clients run without faults now that the window EGL config is
+RGBA-ordered (see "Device findings (2026-12-04)" and "EGL on X11"
+below). GLX is not supported. The backend stays marked "(currently
+unsupported)" in Settings, and the GL tests stay ignored until that is
+re-enabled deliberately. Older Vulkan 1.1 Adreno devices still fail
+Zink's feature gate before rendering (see "Device findings" below).
+
+Four fixes were needed to get this far: the Mesa patch selects the
+software EGLDevice on the no-DRM Kopper path, libhybris's Vulkan
+Wayland surface creation waits for the complete `android_wlegl` registry
+roundtrip instead of stopping at the first dispatched event, the Mesa
+Wayland platform exposes only RGBA-ordered window EGL configs, and the
+Mesa X11 platform does the same for Kopper (the vendor WSI allocates
+every AHB as `RGBA_8888`; a BGRA VkImage over that buffer hangs the
+Adreno GPU). All are documented under "Device findings (2026-12-04)"
+and "EGL on X11 (Kopper)".
 
 Hands the chroot the distro's own libglvnd-fronted libGL/libGLES, with
 **our patched Mesa** (`deps/mesa-patches/mesa/06-tawc-zink-nokms.patch`)
@@ -82,6 +90,17 @@ without `/dev/dri/` already exists in upstream — the `kopper_init_screen`
 → `pipe_loader_vk_probe_dri` → `zink_create_screen` chain handles
 `screen->fd == -1` cleanly.
 
+The patch has a second hunk (2026-12-04): `dri2_initialize_wayland_swrast`
+calls `dri2_setup_device(disp, ForceSoftware || fd_render_gpu < 0)`.
+With `fd_render_gpu = -1` and `ForceSoftware = false`, the hardware
+branch of `dri2_setup_device` cannot find a render fd and fails with
+`DRI2: failed to setup EGLDevice`; release builds compile out the assert
+that would otherwise point at it. Passing `software = true` selects the
+same `_eglFindDevice(-1, true)` software EGLDevice that
+`surfaceless_probe_device_sw` uses. Zink's own feature-gate messages are
+also `debug_printf`, compiled out with `-DMESA_DEBUG=0`, which is why the
+failure was silent.
+
 ## What ships
 
 - Our patched Mesa stack, cross-built by `scripts/build-mesa-gfxstream.sh`:
@@ -141,9 +160,124 @@ them from the Settings picker when they're omitted from the list.
   — libhybris's `00_libhybris.json` vendor JSON would otherwise win
   libglvnd's lex-order scan and route libEGL to libhybris's GLES-only
   libEGL, bypassing Zink. Pin Mesa as the only vendor.
+- `TAWC_ZINK_RGBA_WINDOW=1` — makes our Mesa patch expose RGBA-ordered
+  EGL configs and give only those `EGL_WINDOW_BIT`. The vendor Android
+  WSI behind libhybris always allocates the AHB swapchain buffer as
+  `HAL_PIXEL_FORMAT_RGBA_8888` (its `vkGetPhysicalDeviceSurfaceFormatsKHR`
+  list has no BGRA), while Wayland EGL's default 32-bit window config is
+  BGRA. Zink rendering a `B8G8R8A8` VkImage over an RGBA_8888 buffer
+  hangs the Adreno blob after a few frames (`VK_ERROR_DEVICE_LOST`,
+  KGSL "GPU hang detected", no page faults); `R8G8B8A8` presents
+  indefinitely.
+- `LIBGL_KOPPER_DRI2=1` — X11 EGL only: forces Mesa's X11 platform onto
+  Kopper-Zink and skips the DRI3/render-device probes, so no `/dev/dri`
+  is needed. Harmless on Wayland.
 - No `HYBRIS_EGLPLATFORM` / `GDK_GL` — libhybris's libEGL never gets
   loaded on this path, and Zink supports desktop GL so GDK doesn't
   need pinning to GLES.
+
+## EGL on X11 (Kopper)
+
+X11 EGL goes through the same Zink + libhybris stack as Wayland, but
+with a different WSI: Mesa X11 EGL -> Kopper -> libhybris
+`vkCreateXcbSurfaceKHR`/`vkCreateXlibSurfaceKHR` -> `X11NativeWindow` ->
+TAWC-DRI -> compositor. No GLAMOR, no DRI3, no `/dev/dri`.
+
+Build requirements (`scripts/build-mesa-gfxstream.sh`):
+
+- `-Dplatforms=x11,wayland -Degl-native-platform=x11`. The platform
+  order matters: `_EGL_NATIVE_PLATFORM` defaults to `platforms[0]`, and
+  `eglGetDisplay(Display*)` only auto-detects Wayland/GBM. With
+  wayland first, stock X11 EGL clients (EGLUT/`es2gears_x11`) are
+  misrouted to the Wayland platform. Wayland clients still pass a
+  `wl_display` and are detected by pointer, so they keep working;
+  `EGL_DEFAULT_DISPLAY` now resolves to X11.
+- `-Dxlib-lease=disabled` (otherwise Mesa auto-enables it with X11+KMS
+  and requires libXrandr, which we don't ship).
+- Synthetic pkg-config + SONAME stubs for x11/xcb: `x11`, `x11-xcb`,
+  `xcb`, `xcb-randr`, `xcb-xfixes`, `xcb-shm`, `xcb-dri3`,
+  `xcb-present`, `xcb-sync` (SONAME `.so.1`), `xshmfence`.
+
+Patch `07-tawc-zink-x11-rgba.patch` is the X11 analogue of the Wayland
+RGBA window fix: under `TAWC_ZINK_RGBA_WINDOW` +
+`dri2_dpy->kopper` it exposes only RGBA/RGBX-ordered 8888 configs as
+window configs, skips BGRA/BGRX entirely (config merging ignores
+channel order, so they would displace RGBA), drops `EGL_PIXMAP_BIT`
+(Kopper pixmaps need DRI3), and initializes the loader screen
+resources. Result: the X11 swapchain is `VK_FORMAT_R8G8B8A8_UNORM`
+(37), matching the RGBA_8888 AHB.
+
+Verified on Adreno 830: `eglinfo -B -p x11 -a glcore` reports Zink 4.6
+core; `es2gears_x11` swaps ~400 frames in 8 s with `format=37` and no
+`DEVICE_LOST`; a GLSL 330 desktop-GL X11 client renders 120 frames and
+exits cleanly.
+
+Not supported: **GLX**. tawc's Xwayland is GLAMOR/DRI3-free and
+advertises no GLX extension (`glxinfo`: "couldn't find RGB GLX
+visual"), so `glxgears`/GLX-only apps cannot work even with Mesa's
+`libGLX_mesa`. X11 apps must use EGL. The guest rootfs now needs
+`libxshmfence` (plus the xcb extension libs on Debian) because
+`libEGL_mesa` DT_NEEDs them on every platform.
+
+## Device findings (2026-12-04): Adreno 830, Vulkan 1.3
+
+OnePlus Pad 2 (OPD2413, Android 16, Adreno 830) reports vendor Vulkan
+**1.3.284**, so Zink's required-extension gate passes. Two libhybris /
+Mesa bugs then blocked it; both are now fixed in-tree:
+
+1. `DRI2: failed to setup EGLDevice` — the no-DRM Kopper path needs the
+   software EGLDevice; see "The Mesa patch" above.
+2. `android_wlegl` was not bound when Zink created its first surface.
+   `waylandws_vkCreateWaylandSurfaceKHR` waited with
+   `while (ret == 0 && !wlegl) ret = wl_display_dispatch_queue(...)`.
+   `wl_display_dispatch_queue` returns the **number of events dispatched**,
+   so a positive return is normal progress. If the registry globals
+   arrived in more than one batch, the loop exited after the first batch
+   with `wlegl == NULL`; the window was then constructed with a NULL
+   `android_wlegl` and crashed in `wlbuffer_from_native_handle` on the
+   first present. `wait_for_wlegl()` now loops while `ret >= 0` and fails
+   the surface creation cleanly if the global never appears.
+
+With both fixes, `eglinfo -B` reports
+`zink Vulkan 1.3(Adreno (TM) 830 (QUALCOMM_PROPRIETARY))` and
+`glmark2-es2-wayland --off-screen` renders (GL 4.6 / GLES 3.2).
+
+Windowed clients then hung the GPU after ~4 presents (`vkQueueSubmit`
+→ `VK_ERROR_DEVICE_LOST`, KGSL "GPU hang detected", **zero page-fault
+counters**) while native `vkcube` on the same WSI was fine. An env-gated
+`TAWC_VK_TRACE` in libhybris compared the two and showed the only
+API-level difference that matters: vkcube created the swapchain with
+`format=37` (`R8G8B8A8_UNORM`), Zink with `format=44`
+(`B8G8R8A8_UNORM`, a format absent from the vendor's
+`vkGetPhysicalDeviceSurfaceFormatsKHR` list). The vendor WSI accepted
+BGRA anyway and asked gralloc for `HAL_PIXEL_FORMAT_RGBA_8888`
+(`SET_BUFFERS_FORMAT 1`), so the blob rendered a BGRA-format VkImage
+over an RGBA_8888 AHB. Changing only the swapchain `imageFormat` is not
+enough (the image views follow the EGL config's pipe format); the fix
+is to make the EGL window config itself RGBA-ordered. With
+`TAWC_ZINK_RGBA_WINDOW=1` (Mesa exposes RGBA ordering, and only
+`PIPE_FORMAT_RGBA8888_*` configs keep `EGL_WINDOW_BIT`), Zink creates
+`format=37` swapchains and windowed `es2gears_wayland` /
+`glmark2-es2-wayland` present indefinitely (thousands of frames,
+`DEVICE_LOST` count 0) at 1131x772 and 3393x2316. A minimal desktop
+OpenGL 3.3-core EGL/xdg-shell app (GLSL 330 shader triangle) reports
+`4.6 (Core Profile)` / GLSL `4.60` via Zink and renders 402 frames at
+1131x772 before exiting cleanly, so the desktop-GL path — not just
+GLES2 — is exercised.
+
+Workarounds tried before the format fix, none of which helped (kept so
+they aren't repeated): swapchain `imageUsage` = COLOR_ATTACHMENT only;
+force the swapchain `imageFormat` to `VK_FORMAT_R8G8B8A8_UNORM` without
+touching the EGL config (leaves Zink's views/shader channel order on
+BGRA); no `VkPresentRegionsKHR`; `implicit_sync` off for
+`VK_DRIVER_ID_QUALCOMM_PROPRIETARY`; `VK_KHR_unified_image_layouts`
+disabled; `ZINK_DEBUG=nogeneral|sync|noreorder|rp|norp|flushsync`;
+`GALLIUM_THREAD=0`; `vblank_mode=0`; upstream swapchain present-fence
+wait on recreation (aaabb5b0); libhybris buffer retirement instead of
+freeing resize-replaced AHBs; a `zink_kopper_acquire_submit` guard for
+`dt_idx == UINT32_MAX`; never recycling semaphores. Desktop GL/Zink is
+usable on this blob now; enabling the backend by default (Settings
+string, tests) is a separate switch.
 
 ## Device findings (12 May 2026)
 

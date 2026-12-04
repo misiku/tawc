@@ -164,6 +164,18 @@ internal object RootfsEnv {
                 // dispatches EGL straight to libhybris's GLES-only libEGL,
                 // bypassing Zink. Pin the vendor list to Mesa's entry.
                 put("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+                // The vendor Android WSI allocates every AHB swapchain
+                // buffer as RGBA_8888, while Wayland EGL's default window
+                // config is BGRA. Zink rendering into BGRA-format VkImages
+                // over those buffers hangs the Adreno GPU; have Mesa
+                // expose RGBA-ordered window configs instead (patch 06).
+                put("TAWC_ZINK_RGBA_WINDOW", "1")
+                // X11 EGL: force Mesa's X11 platform onto Kopper-Zink and
+                // skip the DRI3/render-node probes (there is no /dev/dri
+                // for the app uid). The X11 window goes through
+                // libhybris's vkCreateXcbSurfaceKHR -> X11NativeWindow ->
+                // TAWC-DRI. Harmless on the Wayland path.
+                put("LIBGL_KOPPER_DRI2", "1")
             }
         }
         put("DISPLAY", ":0")

@@ -1,0 +1,107 @@
+From: tawc
+Origin: own
+
+EGL X11: on the Kopper-Zink path, expose only RGBA/RGBX-ordered
+8888 window configs, drop EGL_PIXMAP_BIT, and initialize the loader
+screen resources.
+
+tawc presents X11 windows through libhybris's vkCreateXcbSurfaceKHR ->
+X11NativeWindow -> TAWC-DRI, so the X server's SHM/DRI3 path is never
+used. The vendor Android WSI behind libhybris allocates every AHB as
+HAL_PIXEL_FORMAT_RGBA_8888, and a B8G8R8A8 VkImage over such a buffer
+hangs the Adreno GPU (same failure the Wayland path fixes via patch 06).
+Mesa's normal X11 config pairing matches standard ARGB8888 visuals to
+BGRA-ordered driver configs, which would reintroduce B8G8R8A8
+swapchains. With TAWC_ZINK_RGBA_WINDOW set:
+
+ - expose only PIPE_FORMAT_{RGBA,RGBX}8888_{UNORM,SRGB} driver configs
+   for depth 24/32 TrueColor visuals, bypassing the rgb channel-shift
+   comparison (presentation doesn't go through X pixels). BGRA/BGRX are
+   skipped entirely, not demoted: dri2_add_config() merges configs by
+   BUFFER_SIZE/samples/depth and ignores channel order, so a BGRA/BGRX
+   config added first would claim the (double_buffer, srgb) slot and
+   make the RGBA/RGBX one get discarded as a duplicate. RGBX matters
+   because Zink maps it to VK_FORMAT_R8G8B8A8_UNORM via X8 emulation and
+   alpha-less apps select it.
+
+ - drop EGL_PIXMAP_BIT under the same gate: Kopper pixmaps need
+   loader_dri3_get_pixmap_buffer(), and tawc's Xwayland has no DRI3.
+   PBUFFER and WINDOW stay.
+
+ - initialize dri2_dpy->screen_resources on the Kopper path. DRI3 init
+   is skipped under LIBGL_KOPPER_DRI2, but dri2_x11_get_msc_rate() still
+   goes through loader_update_screen_resources(), which dereferences
+   conn/screen.
+
+Requires LIBGL_KOPPER_DRI2=1 (Kopper without DRI3) and patch 06's
+dri_screen.c gate that makes the RGBA/RGBX driver configs exist.
+
+diff --git a/src/egl/drivers/dri2/platform_x11.c b/src/egl/drivers/dri2/platform_x11.c
+index 25d6ed20754..52eccd6c51b 100644
+--- a/src/egl/drivers/dri2/platform_x11.c
++++ b/src/egl/drivers/dri2/platform_x11.c
+@@ -592,7 +592,16 @@ dri2_x11_add_configs_for_visuals(struct dri2_egl_display *dri2_dpy,
+ 
+    d = xcb_screen_allowed_depths_iterator(dri2_dpy->screen);
+ 
+-   surface_type = EGL_WINDOW_BIT | EGL_PIXMAP_BIT | EGL_PBUFFER_BIT;
++   /* tawc: with TAWC_ZINK_RGBA_WINDOW presentation goes through the
++    * Vulkan/android_wlegl WSI, not the X server's SHM or DRI3 path.
++    * Kopper pixmaps need loader_dri3_get_pixmap_buffer(), which tawc's
++    * Xwayland does not expose, so don't advertise EGL_PIXMAP_BIT. */
++   const bool tawc_rgba_window =
++      getenv("TAWC_ZINK_RGBA_WINDOW") && dri2_dpy->kopper;
++
++   surface_type = EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
++   if (!tawc_rgba_window)
++      surface_type |= EGL_PIXMAP_BIT;
+ 
+    if (supports_preserved)
+       surface_type |= EGL_SWAP_BEHAVIOR_PRESERVED_BIT;
+@@ -647,8 +656,28 @@ dri2_x11_add_configs_for_visuals(struct dri2_egl_display *dri2_dpy,
+ 
+             dri2_get_shifts_and_sizes(config, shifts, sizes);
+ 
+-            if (memcmp(shifts, rgb_shifts, sizeof(rgb_shifts)) != 0 ||
+-                memcmp(sizes, rgb_sizes, sizeof(rgb_sizes)) != 0) {
++            if (tawc_rgba_window) {
++               const struct gl_config *gl = (const struct gl_config *) config;
++               const bool rgba_order =
++                  gl->color_format == PIPE_FORMAT_RGBA8888_UNORM ||
++                  gl->color_format == PIPE_FORMAT_RGBA8888_SRGB ||
++                  gl->color_format == PIPE_FORMAT_RGBX8888_UNORM ||
++                  gl->color_format == PIPE_FORMAT_RGBX8888_SRGB;
++
++               /* Skip BGRA/BGRX entirely: dri2_add_config() merges by
++                * BUFFER_SIZE/samples/depth and ignores channel order, so a
++                * BGRA/BGRX config added first would claim the
++                * (double_buffer, srgb) slot and the RGBA/RGBX one would be
++                * discarded as a duplicate. The window presentation does not
++                * go through X pixels, so the visual's masks need not match;
++                * only bind 8/8/8 visuals at depth 24/32. */
++               if (!rgba_order)
++                  continue;
++               if ((d.data->depth != 24 && d.data->depth != 32) ||
++                   sizes[0] != 8 || sizes[1] != 8 || sizes[2] != 8)
++                  continue;
++            } else if (memcmp(shifts, rgb_shifts, sizeof(rgb_shifts)) != 0 ||
++                       memcmp(sizes, rgb_sizes, sizeof(rgb_sizes)) != 0) {
+                continue;
+             }
+ 
+@@ -1207,6 +1236,15 @@ dri2_initialize_x11_kopper(_EGLDisplay *disp, bool force_zink)
+    if (!platform_x11_finalize(disp, force_zink))
+       return EGL_FALSE;
+ 
++#ifdef HAVE_LIBDRM
++   /* The DRI3 init is skipped under LIBGL_KOPPER_DRI2, but
++    * dri2_x11_get_msc_rate() still goes through the shared
++    * loader screen resources. Initialize them here instead of leaving
++    * conn/screen NULL for loader_update_screen_resources(). */
++   loader_init_screen_resources(&dri2_dpy->screen_resources, dri2_dpy->conn,
++                                dri2_dpy->screen);
++#endif
++
+    /* Fill vtbl last to prevent accidentally calling virtual function during
+     * initialization.
+     */

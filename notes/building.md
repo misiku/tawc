@@ -486,6 +486,28 @@ Mesa's `wayland-protocols` XML comes from the pinned
 That keeps Mesa's generated protocol inputs in sync with the Mesa
 source even when distro sysroot packages lag.
 
+The Mesa-Zink build also enables **Mesa's X11 EGL platform** for the
+Kopper-on-X11 path (`notes/libhybris-zink.md` "EGL on X11"):
+
+- Meson flags: `-Dplatforms=x11,wayland -Degl-native-platform=x11
+  -Dxlib-lease=disabled`. X11 must be first in `platforms` (or
+  `egl-native-platform=x11` must be set) so `eglGetDisplay(Display*)`
+  isn't treated as Wayland. `xlib-lease` else auto-enables with
+  X11+KMS and requires libXrandr, which we don't ship.
+- The cross build's pkg-config view is `build/mesa-<arch>/pkgconfig`
+  only, so `build-mesa-gfxstream.sh` synthesises `x11`, `x11-xcb`,
+  `xcb`, `xcb-randr`, `xcb-xfixes`, `xcb-shm`, `xcb-dri3`,
+  `xcb-present`, `xcb-sync` and `xshmfence` `.pc` files and copies
+  the target SONAMEs from the sysroot (`libxcb-sync.so.1`, not `.so.0`).
+- The prod sysroot profile lists `libx11 libxcb libxshmfence`
+  explicitly (`libX11-devel libxcb-devel libxshmfence-devel` on Void)
+  instead of relying on the Mesa/libglvnd closure.
+- Because `libEGL_mesa`/`libgallium` now DT_NEED the xcb extension
+  libs and `libxshmfence` on every platform, the guest base package
+  lists gained them (`ArchPacmanCommon`, `AptCommon`, `VoidCommon`).
+  Existing installs don't retroactively get new base packages, so the
+  `libhybris-zink` backend stays gated until a reinstall.
+
 ### Xwayland (binary + libs → ships in APK as asset)
 
 Cross-built per APK ABI. NDK clang against bionic — same toolchain as

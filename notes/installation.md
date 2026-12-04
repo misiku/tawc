@@ -393,7 +393,8 @@ replaces them and rejoins at stage 5.
    the client libs libhybris's platform plugins DT_NEED: `inetutils`
    (for `hostname`), `ttf-dejavu` (a font; foot and others exit without
    one), and `wayland`/`libxcb`/`libx11` (libwayland-egl plus the
-   default Vulkan plugin's XCB/Xlib WSI deps); see
+   default Vulkan plugin's XCB/Xlib WSI deps), plus `libxshmfence` for
+   Mesa-Zink's X11 EGL platform; see
    `ArchPacmanCommon.DEFAULT_BASE_PACKAGES`. **No toolchain or desktop
    stack is installed at bootstrap** — the guest ships without
    `base-devel`/`gcc`/`make`, gtk, weston, autotools, etc.;
@@ -1660,7 +1661,9 @@ also installs the libhybris platform plugins' runtime deps:
 `libwayland-client0`, `libwayland-server0`, `libwayland-egl1`,
 `libxcb1`, `libx11-6`, `libx11-xcb1` (the default Vulkan plugin
 implements `VK_KHR_xcb/xlib_surface`, so the X11 libs are required for
-every Vulkan client, not only X11 ones).
+every Vulkan client, not only X11 ones), plus the xcb extension
+libraries and `libxshmfence1` that Mesa-Zink's X11 EGL platform
+DT_NEEDs.
 Without a provider in the same install transaction, apt satisfies
 dbus-daemon's `systemd | systemd-standalone-tmpfiles |
 systemd-tmpfiles` alternative with its first branch — full systemd —

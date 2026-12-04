@@ -570,7 +570,8 @@ PACMAN_EOF
      * `wayland`/`libxcb`/`libx11`: DT_NEEDED by libhybris's Vulkan/EGL
      * platform plugins (the default Vulkan plugin also implements
      * VK_KHR_xcb/xlib_surface). `libx11` carries libX11-xcb.
+     * `libxshmfence`: DT_NEEDED by Mesa-Zink's X11 EGL platform.
      */
     val DEFAULT_BASE_PACKAGES: List<String> =
-        listOf("inetutils", "ttf-dejavu", "wayland", "libxcb", "libx11")
+        listOf("inetutils", "ttf-dejavu", "wayland", "libxcb", "libx11", "libxshmfence")
 }

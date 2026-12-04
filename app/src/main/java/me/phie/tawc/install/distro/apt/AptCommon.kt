@@ -49,7 +49,9 @@ internal object AptCommon {
     // fonts-dejavu-core: a font, without which apps like foot exit.
     // libwayland-egl0/libx11/libxcb*: the libhybris Vulkan/EGL platform
     // plugins DT_NEED them; the default Vulkan plugin links the X11 libs
-    // unconditionally for VK_KHR_xcb/xlib_surface support.
+    // unconditionally for VK_KHR_xcb/xlib_surface support. The xcb
+    // extension libs + libxshmfence are DT_NEEDED by Mesa-Zink's X11 EGL
+    // platform.
     val DEFAULT_BASE_PACKAGES: List<String> = listOf(
         "ca-certificates",
         "dbus-x11",
@@ -60,6 +62,13 @@ internal object AptCommon {
         "libx11-6",
         "libx11-xcb1",
         "libxcb1",
+        "libxcb-dri3-0",
+        "libxcb-present0",
+        "libxcb-randr0",
+        "libxcb-shm0",
+        "libxcb-sync1",
+        "libxcb-xfixes0",
+        "libxshmfence1",
         "systemd-standalone-sysusers",
         "systemd-standalone-tmpfiles",
     )

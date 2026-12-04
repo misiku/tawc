@@ -23,13 +23,14 @@
 //! libhybris is aarch64-only in tawc. `scripts/run-integration-tests.sh`
 //! marks the active tests in this module ignored on x86 devices.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tawc_integration::helpers::{
     assert_client_animating, assert_compositor_clean, launch_and_wait_for_ahb,
     TIMEOUT,
 };
-use tawc_integration::{adb, compositor, GraphicsBackend};
+use tawc_integration::rootfs_process::RootfsProcess;
+use tawc_integration::{adb, compositor, rootfs, GraphicsBackend};
 
 const BACKEND: GraphicsBackend = GraphicsBackend::LibhybrisZink;
 
@@ -153,5 +154,191 @@ fn test_weston_simple_egl_renders_via_ahb() {
     assert_client_animating("weston-simple-egl", Duration::from_millis(1500), 10);
 
     app.stop().expect("weston-simple-egl failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// EGL-on-X11 through Zink: with `LIBGL_KOPPER_DRI2=1` Mesa's X11
+/// platform takes the Kopper path (no DRI3/render node) and presents
+/// through libhybris's `vkCreateXcbSurfaceKHR` -> X11NativeWindow ->
+/// TAWC-DRI. `eglinfo -p x11` pins the X11 platform so the Wayland
+/// section can't mask a broken X11 init.
+#[test]
+#[ignore = "libhybris+zink X11 coverage; run with --ignored on a Vulkan-1.3 device"]
+fn test_eglinfo_x11_reports_zink_renderer() {
+    tawc_integration::helpers::test_init();
+
+    let out = adb::rootfs_run_with(BACKEND, "DISPLAY=:0 eglinfo -B -p x11 -a glcore")
+        .expect("failed to run eglinfo -p x11 in chroot");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    assert!(
+        out.status.success(),
+        "eglinfo -p x11 exited non-zero: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        out.status.code()
+    );
+    assert!(
+        stdout.to_lowercase().contains("x11 platform"),
+        "eglinfo didn't report the X11 platform — Mesa-Zink was built \
+         without -Dplatforms=x11?\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.to_lowercase().contains("zink"),
+        "X11 EGL renderer is not Zink — LIBGL_KOPPER_DRI2 / \
+         TAWC_ZINK_RGBA_WINDOW didn't reach the child, or Zink failed to \
+         init.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("llvmpipe"),
+        "X11 EGL fell back to llvmpipe.\nstdout:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("Android META-EGL"),
+        "X11 EGL loaded libhybris's libEGL instead of Mesa-Zink.\nstdout:\n{stdout}"
+    );
+}
+
+/// Sustained GLES frames on X11 through Zink: the compositor must keep
+/// importing AHBs at the host size (`last_wlegl_format == 1`). This is
+/// the frame-pacing / buffer-release regression net for the Kopper X11
+/// path, which uses async present (unlike Wayland).
+#[test]
+#[ignore = "libhybris+zink X11 coverage; run with --ignored on a Vulkan-1.3 device"]
+fn test_es2gears_x11_renders_via_ahb_zink() {
+    tawc_integration::helpers::test_init();
+
+    let before = compositor::query_state(TIMEOUT)
+        .expect("query compositor state before es2gears_x11 (zink)");
+    let mut app = RootfsProcess::spawn_with(
+        BACKEND,
+        "DISPLAY=:0 es2gears_x11 > /dev/null 2>&1",
+    )
+    .expect("spawn es2gears_x11 (zink)");
+
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+        let create_count = state
+            .wlegl_create_buffer_total
+            .saturating_sub(before.wlegl_create_buffer_total);
+        if create_count >= 100
+            && state.last_wlegl_width == state.output_logical_w as u32
+            && state.last_wlegl_height == state.output_logical_h as u32
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "es2gears_x11 (zink) pipe never got healthy: {create_count} \
+             AHB imports, last AHB {}x{} vs host logical {}x{}. A zero-ish \
+             count means EGL init failed (Mesa X11 platform missing) or \
+             the X11 surface never reached TAWC-DRI. before={before:?} \
+             state={state:?}",
+            state.last_wlegl_width,
+            state.last_wlegl_height,
+            state.output_logical_w,
+            state.output_logical_h,
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    app.stop()
+        .expect("es2gears_x11 (zink) crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// The X11 swapchain must use R8G8B8A8 (VkFormat 37), not the BGRA
+/// config the X visual masks would normally select. A BGRA VkImage over
+/// the vendor WSI's RGBA_8888 AHB hangs the Adreno GPU; the trace also
+/// proves sustained presents with no VK_ERROR_DEVICE_LOST.
+#[test]
+#[ignore = "libhybris+zink X11 coverage; run with --ignored on a Vulkan-1.3 device"]
+fn test_es2gears_x11_zink_swapchain_format() {
+    tawc_integration::helpers::test_init();
+
+    let out = adb::rootfs_run_with(
+        BACKEND,
+        "DISPLAY=:0 TAWC_VK_TRACE=1 timeout -k 3 8 es2gears_x11",
+    )
+    .expect("failed to run es2gears_x11 with TAWC_VK_TRACE");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+
+    assert!(
+        stderr.contains("vkCreateSwapchainKHR"),
+        "no swapchain trace — TAWC_VK_TRACE didn't reach libhybris's libvulkan?\n\
+         stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("format=37"),
+        "X11 swapchain is not R8G8B8A8 (37). Patch 07 should force \
+         RGBA/RGBX window configs.\nstderr (first 4000 bytes):\n{}",
+        &stderr[..stderr.len().min(4000)]
+    );
+    assert!(
+        !stderr.contains("format=44"),
+        "X11 swapchain used B8G8R8A8 (44) — the Adreno hang configuration.\n\
+         stderr (first 4000 bytes):\n{}",
+        &stderr[..stderr.len().min(4000)]
+    );
+    assert!(
+        !stderr.contains("DEVICE_LOST"),
+        "Zink hit VK_ERROR_DEVICE_LOST on the X11 path.\n\
+         stderr (first 4000 bytes):\n{}",
+        &stderr[..stderr.len().min(4000)]
+    );
+    let presents = stderr.matches("vkQueuePresentKHR -> 0").count();
+    assert!(
+        presents >= 50,
+        "only {presents} successful presents in 8s — X11 Zink isn't \
+         sustaining frames.\nstderr (first 4000 bytes):\n{}",
+        &stderr[..stderr.len().min(4000)]
+    );
+}
+
+/// Desktop OpenGL (not GLES) on X11: a GLSL 330 core triangle through
+/// EGL + Zink must report the Zink renderer and keep shipping AHBs.
+#[test]
+#[ignore = "libhybris+zink X11 coverage; run with --ignored on a Vulkan-1.3 device"]
+fn test_desktop_gl33_x11_renders_via_zink() {
+    tawc_integration::helpers::test_init();
+
+    let bin = rootfs::ensure_eglgl33_x11_test().expect("build eglgl33-x11-test");
+    let before = compositor::query_state(TIMEOUT)
+        .expect("query compositor state before eglgl33-x11-test");
+    let out = adb::rootfs_run_with(
+        BACKEND,
+        &format!("DISPLAY=:0 TAWC_GL33_FRAMES=120 {bin}"),
+    )
+    .expect("run eglgl33-x11-test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    assert!(
+        out.status.success(),
+        "eglgl33-x11-test exited non-zero: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        out.status.code()
+    );
+    assert!(
+        stdout.contains("eglgl33-x11-test: OK"),
+        "desktop GL 3.3 client didn't reach its OK line.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("Core Profile"),
+        "context isn't a desktop GL core profile.\nstdout:\n{stdout}"
+    );
+    assert!(
+        stdout.to_lowercase().contains("zink"),
+        "GL_RENDERER doesn't mention Zink.\nstdout:\n{stdout}"
+    );
+
+    let after = compositor::query_state(TIMEOUT)
+        .expect("query compositor state after eglgl33-x11-test");
+    assert!(
+        after.wlegl_create_buffer_total > before.wlegl_create_buffer_total
+            && after.last_wlegl_format == 1,
+        "compositor never imported an AHB from the desktop GL X11 client. \
+         before={before:?} after={after:?}"
+    );
     assert_compositor_clean();
 }

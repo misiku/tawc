@@ -194,7 +194,9 @@ build_one() {
     local SYSROOT="$REPO_DIR/build/sysroots/$SYSROOT_DISTRO-$abi"
     local SYSROOT_FIFO_XML="$SYSROOT/usr/share/wayland-protocols/staging/fifo/fifo-v1.xml"
 
-    if [ ! -d "$SYSROOT/usr" ] || [ ! -f "$SYSROOT/.tawc-sysroot" ] || [ ! -f "$SYSROOT_FIFO_XML" ]; then
+    if [ ! -d "$SYSROOT/usr" ] || [ ! -f "$SYSROOT/.tawc-sysroot" ] || [ ! -f "$SYSROOT_FIFO_XML" ] ||
+        [ ! -f "$SYSROOT/usr/include/xcb/xcb.h" ] || [ ! -f "$SYSROOT/usr/include/X11/Xlib-xcb.h" ] ||
+        [ ! -f "$SYSROOT/usr/include/X11/xshmfence.h" ]; then
         "$SCRIPT_DIR/build-host-sysroot.sh" "--abi=$abi" "--distro=$SYSROOT_DISTRO" --profile=prod
     fi
 
@@ -262,6 +264,19 @@ EOF
     copy_or_stub libdrm.so.2
     copy_or_stub libudev.so.1
     copy_or_stub libffi.so.8
+    # X11 EGL platform (Kopper). Mesa links the xcb extension libs and
+    # xshmfence even though we never use DRI3 at runtime; copy the real
+    # target libs so data symbols (xcb_dri3_id, ...) resolve at link time.
+    copy_or_stub libX11.so.6
+    copy_or_stub libX11-xcb.so.1
+    copy_or_stub libxcb.so.1
+    copy_or_stub libxcb-randr.so.0
+    copy_or_stub libxcb-xfixes.so.0
+    copy_or_stub libxcb-shm.so.0
+    copy_or_stub libxcb-dri3.so.0
+    copy_or_stub libxcb-present.so.0
+    copy_or_stub libxcb-sync.so.1
+    copy_or_stub libxshmfence.so.1
 
     # ── Synthetic pkg-config files ──
     # Headers and target-side .pc metadata come from build-host-sysroot.sh,
@@ -300,6 +315,21 @@ EOF
     write_pc libdrm "-I$SYSROOT/usr/include -I$SYSROOT/usr/include/libdrm" "-L$STUB_DIR -ldrm" "$(PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig" pkg-config --modversion libdrm)"
     write_pc libudev "-I$SYSROOT/usr/include" "-L$STUB_DIR -ludev" "$(PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig" pkg-config --modversion libudev)"
     write_pc libffi "-I$SYSROOT/usr/include" "-L$STUB_DIR -lffi" "$(PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig" pkg-config --modversion libffi)"
+
+    # X11 / xcb for the Mesa X11 EGL platform (Kopper). Mesa still links
+    # the DRI3/Present/Sync extension libs when dri_platform=drm, so the
+    # versions must satisfy those dependencies even though runtime never
+    # touches DRI3 on tawc's Xwayland.
+    write_pc x11         "-I$SYSROOT/usr/include" "-L$STUB_DIR -lX11" "1.8.14"
+    write_pc x11-xcb     "-I$SYSROOT/usr/include" "-L$STUB_DIR -lX11-xcb -lX11 -lxcb" "1.8.14"
+    write_pc xcb         "-I$SYSROOT/usr/include" "-L$STUB_DIR -lxcb" "1.17.0"
+    write_pc xcb-randr   "-I$SYSROOT/usr/include" "-L$STUB_DIR -lxcb-randr" "1.17.0"
+    write_pc xcb-xfixes  "-I$SYSROOT/usr/include" "-L$STUB_DIR -lxcb-xfixes" "1.17.0"
+    write_pc xcb-shm     "-I$SYSROOT/usr/include" "-L$STUB_DIR -lxcb-shm" "1.17.0"
+    write_pc xcb-dri3    "-I$SYSROOT/usr/include" "-L$STUB_DIR -lxcb-dri3" "1.17.0"
+    write_pc xcb-present "-I$SYSROOT/usr/include" "-L$STUB_DIR -lxcb-present" "1.17.0"
+    write_pc xcb-sync    "-I$SYSROOT/usr/include" "-L$STUB_DIR -lxcb-sync" "1.17.0"
+    write_pc xshmfence   "-I$SYSROOT/usr/include" "-L$STUB_DIR -lxshmfence" "1.3.3"
 
     if [ "$WITH_GFXSTREAM" = "1" ]; then
         # virtgpu_kumquat_ffi: static lib from cargo + header from Mesa source.
@@ -452,6 +482,10 @@ EOF
         echo "==> [$abi] builddir not using the pinned wayland-scanner; reconfiguring"
         rm -rf "$BUILD_DIR_ZINK"
     fi
+    if [ -f "$BUILD_DIR_ZINK/build.ninja" ] && ! grep -q "platform_x11\\.c" "$BUILD_DIR_ZINK/build.ninja"; then
+        echo "==> [$abi] Mesa-Zink builddir lacks the X11 EGL platform; reconfiguring"
+        rm -rf "$BUILD_DIR_ZINK"
+    fi
     if [ ! -f "$BUILD_DIR_ZINK/build.ninja" ]; then
         PKG_CONFIG_LIBDIR="$PC_DIR" PKG_CONFIG_PATH_FOR_BUILD="$PC_DIR" meson setup "$BUILD_DIR_ZINK" "$MESA_DIR" \
             --cross-file "$OUT_DIR/cross.txt" \
@@ -460,7 +494,9 @@ EOF
             -Dgles1=disabled -Dgles2=enabled -Dopengl=true -Degl=enabled \
             -Dglx=disabled -Dvideo-codecs= \
             -Dvirtgpu_kumquat=false \
-            -Dplatforms=wayland \
+            -Dplatforms=x11,wayland \
+            -Degl-native-platform=x11 \
+            -Dxlib-lease=disabled \
             -Dlmsensors=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
             -Dshared-glapi=enabled -Dllvm=disabled -Dxmlconfig=disabled \
             -Ddisplay-info=disabled \

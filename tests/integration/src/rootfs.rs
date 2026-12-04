@@ -78,6 +78,14 @@ pub fn ensure_eglx11_test() -> io::Result<String> {
     memoized(&BIN, || check_rootfs_app("eglx11-test"))
 }
 
+/// `eglgl33-x11-test` — desktop OpenGL 3.3 core via EGL on X11
+/// (Mesa-Zink X11 platform + Kopper). Proves the desktop-GL path,
+/// not GLES2.
+pub fn ensure_eglgl33_x11_test() -> io::Result<String> {
+    static BIN: OnceLock<io::Result<String>> = OnceLock::new();
+    memoized(&BIN, || check_rootfs_app("eglgl33-x11-test"))
+}
+
 /// `vkx11-test` — Vulkan XCB/Xlib surface-extension probe: enumerates
 /// the instance extensions, creates/destroys both surface kinds and
 /// checks capabilities. Its `resize <title> <w> <h>` mode resizes a

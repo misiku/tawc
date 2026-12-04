@@ -40,7 +40,7 @@ NDK_ROOT ?= $(or $(ANDROID_NDK_ROOT),$(ANDROID_NDK_HOME),$(ANDROID_HOME)/ndk)
 NDK_BIN_DIR := $(shell if [ -x "$(NDK_ROOT)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(NDK_TRIPLE)29-clang" ]; then echo "$(NDK_ROOT)/toolchains/llvm/prebuilt/linux-x86_64/bin"; else ls -d "$(NDK_ROOT)"/*/toolchains/llvm/prebuilt/linux-x86_64/bin 2>/dev/null | sort -V | tail -n1; fi)
 NDK_CLANG := $(NDK_BIN_DIR)/$(NDK_TRIPLE)29-clang
 
-BASE_APPS := wayland-debug-app x11-debug-app eglx11-test vkx11-test
+BASE_APPS := wayland-debug-app x11-debug-app eglx11-test eglgl33-x11-test vkx11-test
 APPS := $(BASE_APPS) $(HYBRIS_APPS)
 
 .PHONY: all clean sysroot $(APPS) adreno-struct-varying
@@ -50,6 +50,7 @@ all: $(APPS)
 wayland-debug-app: $(OUT_ROOT)/wayland-debug-app/wayland-debug-app
 x11-debug-app: $(OUT_ROOT)/x11-debug-app/x11-debug-app
 eglx11-test: $(OUT_ROOT)/eglx11-test/eglx11-test
+eglgl33-x11-test: $(OUT_ROOT)/eglgl33-x11-test/eglgl33-x11-test
 vkx11-test: $(OUT_ROOT)/vkx11-test/vkx11-test
 tawc-dri-test: $(OUT_ROOT)/tawc-dri-test/tawc-dri-test
 libhybris-tls-repro: $(OUT_ROOT)/libhybris-tls-repro/libhybris-tls-repro $(OUT_ROOT)/libhybris-tls-repro/tls_lib.so $(OUT_ROOT)/libhybris-tls-repro/weak_lib.so
@@ -122,6 +123,14 @@ $(OUT_ROOT)/eglx11-test/eglx11-test: eglx11-test/eglx11-test.c | sysroot $(OUT_R
 	$(CC) $(CFLAGS_SYSROOT) -o "$@" "$<" \
 		$$($(PC) --cflags x11) $$($(PC) --libs x11) \
 		-lEGL -lGLESv2 -L"$(SYSROOT)/usr/lib/hybris" -Wl,-rpath,/usr/lib/hybris \
+		-ldl $(LDFLAGS_SYSROOT) -Wall -Wextra
+
+# Desktop GL 3.3 core through EGL on X11 (Mesa-Zink X11 platform +
+# Kopper). GL entry points come from eglGetProcAddress, so only libEGL
+# and libX11 are linked.
+$(OUT_ROOT)/eglgl33-x11-test/eglgl33-x11-test: eglgl33-x11-test/eglgl33-x11-test.c | sysroot $(OUT_ROOT)/eglgl33-x11-test/
+	$(CC) $(CFLAGS_SYSROOT) -o "$@" "$<" \
+		$$($(PC) --cflags x11 egl) $$($(PC) --libs x11 egl) \
 		-ldl $(LDFLAGS_SYSROOT) -Wall -Wextra
 
 # Vulkan headers are arch-independent and the distro sysroot profile

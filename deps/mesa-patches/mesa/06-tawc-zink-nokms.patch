@@ -2,7 +2,9 @@ From: tawc
 Origin: own
 
 EGL Wayland: fall through to the swrast init's Kopper-Zink branch when
-the DRM init fails and MESA_LOADER_DRIVER_OVERRIDE=zink is set.
+the DRM init fails and MESA_LOADER_DRIVER_OVERRIDE=zink is set, select
+the software EGLDevice on that no-DRM path, and prefer RGBA-ordered
+window configs for the Android WSI.
 
 On tawc-on-Android we have no `/dev/dri/...` exposed to the app uid —
 Android won't allow it through SELinux — so `dri2_initialize_wayland_drm`
@@ -23,14 +25,79 @@ WSI presents through `native_window_queueBuffer` →
 Zink rides the same Vulkan + WSI to translate GL → SPIR-V → AHB
 presentation without ever touching `/dev/dri/` or dmabufs.
 
+The swrast init used to call dri2_setup_device(disp, ForceSoftware),
+which needs a DRM render fd; with fd_render_gpu=-1 that fails. Pass
+software=true when there is no render fd (same as
+surfaceless_probe_device_sw). Release builds compile out both the assert
+in dri2_setup_device and Zink's debug_printf diagnostics, which is why
+this showed up only as "failed to setup EGLDevice".
+
+The Android WSI behind libhybris allocates every swapchain AHB as
+HAL_PIXEL_FORMAT_RGBA_8888 regardless of the requested VkFormat, and its
+surface format list has no BGRA entry. Wayland EGL's default 32-bit
+window config is BGRA (ARGB8888 visual), so Zink used B8G8R8A8 swapchains
+over RGBA_8888 buffers. The Adreno blob then hung the GPU after a few
+presents (vkQueueSubmit → VK_ERROR_DEVICE_LOST, KGSL "GPU hang detected",
+zero page faults); native vkcube, which picks R8G8B8A8, was fine. With
+TAWC_ZINK_RGBA_WINDOW set, RGBA ordering is exposed and only RGBA8888
+configs keep EGL_WINDOW_BIT, so Kopper's swapchain format matches the
+AHB. Windowed es2gears and glmark2 then present indefinitely.
+
 See notes/libhybris-zink.md for the surrounding design + why dmabufs
 aren't viable on Android.
 
 diff --git a/src/egl/drivers/dri2/platform_wayland.c b/src/egl/drivers/dri2/platform_wayland.c
-index 59cfa753290..185d7424e8f 100644
+index 59cfa753290..2b8225585b1 100644
 --- a/src/egl/drivers/dri2/platform_wayland.c
 +++ b/src/egl/drivers/dri2/platform_wayland.c
-@@ -3253,8 +3253,22 @@ dri2_initialize_wayland(_EGLDisplay *disp)
+@@ -2537,8 +2537,14 @@ dri2_wl_add_configs_for_visuals(_EGLDisplay *disp)
+       if (idx < 0)
+          continue;
+ 
++      /* tawc: with TAWC_ZINK_RGBA_WINDOW presentation goes through the
++       * Vulkan/android_wlegl WSI, not the server's wl_shm or dmabuf
++       * formats, so the server-format check is moot. */
++      bool tawc_rgba_window = getenv("TAWC_ZINK_RGBA_WINDOW") && dri2_dpy->kopper;
++      if (tawc_rgba_window)
++         server_supported = true;
+       /* Check if the server natively supports the colour buffer format */
+-      if (!server_supports_format(&dri2_dpy->formats, idx)) {
++      else if (!server_supports_format(&dri2_dpy->formats, idx)) {
+          if (dri2_dpy->fd_render_gpu == dri2_dpy->fd_display_gpu) {
+             /* Not supported by the server, and we aren't doing a blit, so we
+              * can't use it. */
+@@ -2560,6 +2566,14 @@ dri2_wl_add_configs_for_visuals(_EGLDisplay *disp)
+          EGL_NONE,
+       };
+ 
++      /* tawc: the Android WSI allocates every AHB as HAL RGBA_8888, so
++       * only RGBA-ordered window configs produce matching VkImages. */
++      if (tawc_rgba_window) {
++         const struct gl_config *gl = (const struct gl_config *)dri2_dpy->driver_configs[i];
++         server_supported = gl->color_format == PIPE_FORMAT_RGBA8888_UNORM ||
++                            gl->color_format == PIPE_FORMAT_RGBA8888_SRGB;
++      }
++
+       /* The format is supported one way or another; add the EGLConfig */
+       dri2_conf = dri2_add_config(disp, dri2_dpy->driver_configs[i],
+                                   EGL_PBUFFER_BIT |
+@@ -3216,7 +3230,14 @@ dri2_initialize_wayland_swrast(_EGLDisplay *disp)
+    if (!dri2_create_screen(disp))
+       goto cleanup;
+ 
+-   if (!dri2_setup_device(disp, disp->Options.ForceSoftware)) {
++   /* tawc-fork: on the no-DRM Zink/Kopper path (fd_render_gpu == -1,
++    * see the dri2_initialize_wayland() fallback below) there is no render
++    * node to match a hardware EGLDevice against. Select the always-present
++    * software EGLDevice, exactly like surfaceless_probe_device_sw().
++    * Without this the release build (which compiles out the assert in
++    * dri2_setup_device) fails with "DRI2: failed to setup EGLDevice". */
++   if (!dri2_setup_device(disp, disp->Options.ForceSoftware ||
++                               dri2_dpy->fd_render_gpu < 0)) {
+       _eglError(EGL_NOT_INITIALIZED, "DRI2: failed to setup EGLDevice");
+       goto cleanup;
+    }
+@@ -3253,8 +3274,23 @@ dri2_initialize_wayland(_EGLDisplay *disp)
  {
     if (disp->Options.ForceSoftware)
        return dri2_initialize_wayland_swrast(disp);
@@ -43,15 +110,41 @@ index 59cfa753290..185d7424e8f 100644
 +    * system (tawc-on-Android). The swrast init already handles
 +    * driver_name="zink" + Kopper for the no-KMS case; fall through
 +    * to it instead of letting eglapi.c's retry reset Options.Zink.
-+    * Force fd_render_gpu=-1 so dri2_create_screen passes -1 to
-+    * driCreateNewScreen3 (Kopper takes the no-DRM path with -1; with
-+    * the calloc default of 0 it would do DRM ioctls on stdin). Same
-+    * trick `surfaceless_probe_device_sw` uses upstream. */
++    * Force fd_render_gpu=-1 to make the no-DRM intent explicit (Mesa
++    * 25.3's dri2_display_create already starts at -1, but DRM init may
++    * have opened a node before failing) and so dri2_create_screen
++    * passes -1 to driCreateNewScreen3. The swrast init then selects
++    * the software EGLDevice for that same reason. */
 +   if (disp->Options.Zink) {
 +      dri2_egl_display(disp)->fd_render_gpu = -1;
 +      return dri2_initialize_wayland_swrast(disp);
 +   }
 +   return EGL_FALSE;
  }
-
+ 
  void
+diff --git a/src/gallium/frontends/dri/dri_screen.c b/src/gallium/frontends/dri/dri_screen.c
+index fed8c6b5ac1..45a8cf13495 100644
+--- a/src/gallium/frontends/dri/dri_screen.c
++++ b/src/gallium/frontends/dri/dri_screen.c
+@@ -30,6 +30,7 @@
+  */
+ 
+ #include "dri_screen.h"
++#include <stdlib.h>
+ #include "dri_context.h"
+ #include "dri_helpers.h"
+ 
+@@ -352,6 +353,12 @@ dri_fill_in_modes(struct dri_screen *screen)
+    allow_rgb10 = driQueryOptionb(&screen->dev->option_cache, "allow_rgb10_configs");
+    allow_fp16 = dri_loader_get_cap(screen, DRI_LOADER_CAP_FP16);
+ 
++   /* tawc: Android gralloc buffers handed to the Vulkan WSI are RGBA_8888;
++    * expose RGBA-ordered configs so the Wayland EGL window config matches.
++    * platform_wayland.c restricts EGL_WINDOW_BIT to these configs. */
++   if (getenv("TAWC_ZINK_RGBA_WINDOW"))
++      allow_rgba_ordering = true;
++
+ #define HAS_ZS(fmt) \
+    p_screen->is_format_supported(p_screen, PIPE_FORMAT_##fmt, \
+                                  PIPE_TEXTURE_2D, 0, 0, \

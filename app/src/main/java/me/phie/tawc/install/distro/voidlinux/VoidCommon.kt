@@ -296,8 +296,9 @@ internal object VoidCommon {
     // `hostnamectl`, which errors in our systemd-less rootfs.
     // dejavu-fonts-ttf: a font, without which apps like foot exit.
     // wayland/libxcb/libX11: DT_NEEDED by libhybris's platform plugins.
+    // libxshmfence: DT_NEEDED by Mesa-Zink's X11 EGL platform.
     val DEFAULT_BASE_PACKAGES: List<String> =
-        listOf("inetutils-hostname", "dejavu-fonts-ttf", "wayland", "libxcb", "libX11")
+        listOf("inetutils-hostname", "dejavu-fonts-ttf", "wayland", "libxcb", "libX11", "libxshmfence")
 
     /**
      * Wrap [log] to drop xbps's per-package noise. xbps writes
