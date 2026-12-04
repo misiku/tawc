@@ -236,6 +236,16 @@ the already-released AHB could be mid-write on the client side while
 we sampled it again. See the git history around "Remove early-release
 flicker race for wlegl buffers" for the prior scheme.
 
+`presentBuffer` blocks until the previous frame callback arrives, which
+is how upstream pins the client to the compositor's cadence. The fork
+bounds that wait (150 ms default, `HYBRIS_WAYLAND_FRAME_TIMEOUT_MS`,
+clamped to 2 s): a compositor may legitimately stop sending callbacks
+(tawc stops ticking while the host is hidden), and an unbounded wait
+froze the client inside present. On timeout the callback is dropped and
+the frame presents unpaced; `wl_buffer.release` still frees the buffer.
+This is a safety net — the compositor-side frame clock (see
+[rendering.md](rendering.md)) is what keeps callbacks flowing.
+
 ## `EGL_BUFFER_AGE_EXT` and partial-present clients
 
 Upstream libhybris hardcoded `NATIVE_WINDOW_BUFFER_AGE` to `2` (in
