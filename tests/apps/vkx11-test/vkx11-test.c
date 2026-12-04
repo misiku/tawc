@@ -160,7 +160,19 @@ static int test_xcb(VkInstance inst, VkPhysicalDevice gpu)
                 (int)r);
         bad = 1;
     } else {
-        bad = check_caps(gpu, surface, 320, 240, "xcb");
+        /* The compositor resizes a mapped toplevel to the host size and
+         * the plugin waits for that configure, so the authoritative size
+         * is the window geometry after surface creation, not the 320x240
+         * it was created with. */
+        unsigned int w = 320, h = 240;
+        xcb_get_geometry_reply_t *g =
+            xcb_get_geometry_reply(conn, xcb_get_geometry(conn, win), NULL);
+        if (g) {
+            w = g->width;
+            h = g->height;
+            free(g);
+        }
+        bad = check_caps(gpu, surface, w, h, "xcb");
         vkDestroySurfaceKHR(inst, surface, NULL);
     }
     xcb_destroy_window(conn, win);
@@ -197,7 +209,15 @@ static int test_xlib(VkInstance inst, VkPhysicalDevice gpu)
                 (int)r);
         bad = 1;
     } else {
-        bad = check_caps(gpu, surface, 320, 240, "xlib");
+        /* Same as xcb: the WM may have resized the mapped window to the
+         * host size before the surface was created. */
+        unsigned int w = 320, h = 240;
+        XWindowAttributes attrs;
+        if (XGetWindowAttributes(dpy, win, &attrs)) {
+            w = (unsigned int)attrs.width;
+            h = (unsigned int)attrs.height;
+        }
+        bad = check_caps(gpu, surface, w, h, "xlib");
         vkDestroySurfaceKHR(inst, surface, NULL);
     }
     XDestroyWindow(dpy, win);

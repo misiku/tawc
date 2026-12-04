@@ -15,12 +15,12 @@
 //! libhybris is aarch64-only in tawc. `scripts/run-integration-tests.sh`
 //! marks this module ignored on x86 devices.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tawc_integration::helpers::{
     assert_client_animating, assert_client_at_refresh_rate, assert_compositor_clean,
     assert_renders_via_ahb,
-    firefox_profile_cleanup, launch_and_wait_for_ahb, TIMEOUT,
+    firefox_profile_cleanup, launch_and_wait_for_ahb, show_home_apps, TIMEOUT,
 };
 use tawc_integration::{adb, compositor, rootfs, GraphicsBackend};
 
@@ -345,6 +345,69 @@ fn test_vkcube_renders_via_ahb() {
 
     assert_client_animating("vkcube", Duration::from_millis(1500), 10);
     assert_client_at_refresh_rate("vkcube", Duration::from_secs(3));
+
+    app.stop().expect("vkcube failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// Regression test for the background/foreground freeze: vkcube's Vulkan
+/// WSI used to wedge permanently when its host was hidden and brought
+/// back, because the compositor (a) dropped pending frame callbacks while
+/// no visible space existed and (b) sent an Activated configure between
+/// two of the client's commits. After each resume the client must keep
+/// presenting, not render one frame and stop.
+#[test]
+#[cfg_attr(
+    tawc_skip_libhybris_on_target,
+    ignore = "libhybris skipped on x86 device"
+)]
+fn test_vkcube_survives_background_foreground() {
+    tawc_integration::helpers::test_init();
+    let mut app = launch_and_wait_for_ahb(
+        BACKEND,
+        "vkcube --wsi wayland --c 20000",
+        "vkcube",
+        VKCUBE_LAUNCH_TIMEOUT,
+    );
+    assert_client_animating("vkcube", Duration::from_millis(1500), 10);
+    let host = adb::focused_activity_id().expect("focused activity id");
+
+    for cycle in 0..3 {
+        show_home_apps();
+
+        // Wait for vkcube's SurfaceView to go away, so the resume below
+        // takes the real Register + focus path.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+            if state.bound_hosts == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "vkcube host never left the foreground (cycle {cycle}): {state:?}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Let a background vsync tick or two run while hidden.
+        std::thread::sleep(Duration::from_millis(300));
+
+        adb::focus_activity(&host).expect("focus vkcube activity");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+            if state.bound_hosts >= 1 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "vkcube host never came back (cycle {cycle}): {state:?}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        assert_client_animating("vkcube", Duration::from_millis(1500), 10);
+    }
 
     app.stop().expect("vkcube failed to stop cleanly");
     assert_compositor_clean();

@@ -842,17 +842,35 @@ fn test_vulkan_x11_surface_extensions() {
         stdout.contains("vkx11-test: ok"),
         "vkx11-test did not complete:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
+
+    // The surface must already be host-sized at creation: the plugin
+    // waits for the compositor's configure of the mapped window before
+    // creating the vendor surface, so the first swapchain (and the
+    // currentExtent vkx11-test sees) is the final size.
+    let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+    for wsi in ["xcb", "xlib"] {
+        let expected = format!(
+            "{wsi} surface ok {}x{}",
+            state.output_logical_w, state.output_logical_h
+        );
+        assert!(
+            stdout.contains(&expected),
+            "vkx11-test {wsi} surface was not created at the host size \
+             ({expected}) — the configure wait did not land:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
 }
 
 /// Shared end-to-end check for a Vulkan client presenting through
 /// Xwayland via TAWC-DRI (`vkcube --wsi xcb` / `--wsi xlib`).
 ///
-/// `require_host_size` gates the post-map resize check: vkcube's xlib
-/// backend clears StructureNotify with its later XSelectInput, so it
-/// never sees the WM's ConfigureNotify and keeps presenting its
-/// creation-size swapchain (the compositor scales it). The xcb backend
-/// selects StructureNotify and follows the host size.
-fn assert_vkcube_x11_wsi(wsi: &str, require_host_size: bool) {
+/// Both backends must present at the host's logical size. The plugin
+/// waits (in `X11NativeWindow::waitForConfiguredSize`) for the
+/// compositor's configure of the freshly mapped window before it creates
+/// the vendor surface, so the first swapchain is already host-sized —
+/// even for xlib, whose later `XSelectInput` stops it from following
+/// ConfigureNotify events.
+fn assert_vkcube_x11_wsi(wsi: &str) {
     let before = compositor::query_state(TIMEOUT)
         .expect("query compositor state before vkcube");
     let cmd = format!(
@@ -868,9 +886,8 @@ fn assert_vkcube_x11_wsi(wsi: &str, require_host_size: bool) {
         let creates = state
             .wlegl_create_buffer_total
             .saturating_sub(before.wlegl_create_buffer_total);
-        let size_ok = !require_host_size
-            || (state.last_wlegl_width == state.output_logical_w as u32
-                && state.last_wlegl_height == state.output_logical_h as u32);
+        let size_ok = state.last_wlegl_width == state.output_logical_w as u32
+            && state.last_wlegl_height == state.output_logical_h as u32;
         if creates >= 20 && state.x11_surfaces_with_host >= 1 && size_ok {
             break state;
         }
@@ -923,7 +940,7 @@ fn assert_vkcube_x11_wsi(wsi: &str, require_host_size: bool) {
 )]
 fn test_vkcube_xcb_renders_via_ahb() {
     tawc_integration::helpers::test_init();
-    assert_vkcube_x11_wsi("xcb", true);
+    assert_vkcube_x11_wsi("xcb");
 }
 
 #[test]
@@ -933,7 +950,7 @@ fn test_vkcube_xcb_renders_via_ahb() {
 )]
 fn test_vkcube_xlib_renders_via_ahb() {
     tawc_integration::helpers::test_init();
-    assert_vkcube_x11_wsi("xlib", false);
+    assert_vkcube_x11_wsi("xlib");
 }
 
 /// Pixel-level check that an X11 GL client's rendering actually reaches
