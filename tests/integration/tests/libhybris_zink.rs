@@ -220,22 +220,22 @@ fn test_es2gears_x11_renders_via_ahb_zink() {
             .wlegl_create_buffer_total
             .saturating_sub(before.wlegl_create_buffer_total);
         if create_count >= 100
-            && state.last_wlegl_width == state.output_logical_w as u32
-            && state.last_wlegl_height == state.output_logical_h as u32
+            && state.last_wlegl_width == state.x11_client_size().0
+            && state.last_wlegl_height == state.x11_client_size().1
         {
             break;
         }
         assert!(
             Instant::now() < deadline,
             "es2gears_x11 (zink) pipe never got healthy: {create_count} \
-             AHB imports, last AHB {}x{} vs host logical {}x{}. A zero-ish \
+             AHB imports, last AHB {}x{} vs X11 client {}x{}. A zero-ish \
              count means EGL init failed (Mesa X11 platform missing) or \
              the X11 surface never reached TAWC-DRI. before={before:?} \
              state={state:?}",
             state.last_wlegl_width,
             state.last_wlegl_height,
-            state.output_logical_w,
-            state.output_logical_h,
+            state.x11_client_size().0,
+            state.x11_client_size().1,
         );
         std::thread::sleep(Duration::from_millis(200));
     }

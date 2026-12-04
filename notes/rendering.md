@@ -334,7 +334,10 @@ We advertise all scale paths clients commonly need:
 - `wl_output.scale`: integer fallback, also rounded up by Smithay's
   `Scale::Fractional`.
 - `xdg-output`: reports the logical output size derived from the fractional
-  output scale.
+  output scale. For Xwayland it is further multiplied by Xwayland's
+  per-client scale (the GUI scale), which is why its X screen is physical;
+  the compositor maps the resulting buffers back to logical via the same
+  client scale (see notes/xwayland.md "X11 client scale / HiDPI").
 
 Runtime scale changes should update the single `OutputScale`, call
 `Output::change_current_state` with `Scale::Fractional`, resend

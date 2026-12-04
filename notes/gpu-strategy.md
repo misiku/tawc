@@ -356,13 +356,15 @@ in time; the default `vulkanplatform_wayland.so` is therefore tawc's
   geometry, then holds until the size is quiet for 120 ms — the
   Activity's first SurfaceView size can include the system bars, with
   the final size following ~50 ms later. Consequently the first
-  swapchain is already host-sized: no 500x500 flash on xcb, and xlib
+  swapchain is already X11 client-sized (host logical × GUI scale):
+  no 500x500 flash on xcb, and xlib
   (whose later `XSelectInput` clears `StructureNotify`, so it would
   never follow a post-creation ConfigureNotify) is correct too. Windows
   the WM never resizes pay the timeout once.
-- `vkx11-test` asserts both surfaces are created at the host size;
-  `test_vkcube_xcb_renders_via_ahb` / `...xlib...` cover the present
-  path at host size, and `test_es2gears_x11_*` covers the EGL path.
+- `vkx11-test` asserts both surfaces are created at the X11 client size
+  (host logical × GUI scale); `test_vkcube_xcb_renders_via_ahb` /
+  `...xlib...` cover the present path at that size, and
+  `test_es2gears_x11_*` covers the EGL path.
 
 The plugin links `libxcb`/`libX11`/`libX11-xcb` unconditionally (a
 deliberate choice: simpler than a lazily loaded helper). The distro
@@ -371,8 +373,9 @@ rootfs upgraded across this change needs those packages before the new
 libvulkan plugin can load.
 
 The compositor's X11 association helper (`associate_x11_surface`) also
-configures the window to its host's logical size when the wl_surface is
-bound after the map request, and `map_window_request` configures it
+configures the window to its host's logical size (XWM multiplies by the
+X11 client scale before sending) when the wl_surface is bound after the
+map request, and `map_window_request` configures it
 immediately (via the output-size fallback), closing the
 map-vs-host-registration race that could leave a just-mapped X11 window
 at its creation size.

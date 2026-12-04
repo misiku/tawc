@@ -23,7 +23,7 @@ class EntryLauncherTest {
     }
 
     /** Runs [guiCommand] for `app` through bash; returns the args `app` saw. */
-    private fun argsSeen(chromium: Boolean, exec: String = "app --x"): String {
+    private fun argsSeen(chromium: Boolean, exec: String = "app --x", dsf: Float = 1f): String {
         val root = tmp.newFolder()
         val out = File(root, "args")
         val real = File(root, "opt/app/app").apply {
@@ -34,7 +34,7 @@ class EntryLauncherTest {
         if (chromium) File(real.parentFile, "chrome_100_percent.pak").writeText("")
         val bin = File(root, "bin").apply { mkdirs() }
         Files.createSymbolicLink(File(bin, "app").toPath(), real.toPath())
-        val script = "PATH=${bin.path}:/usr/bin:/bin; " + EntryLauncher.guiCommand(exec)
+        val script = "PATH=${bin.path}:/usr/bin:/bin; " + EntryLauncher.guiCommand(exec, deviceScaleFactor = dsf)
         val proc = ProcessBuilder("bash", "-c", script).start()
         assertEquals(0, proc.waitFor())
         return out.readText().trim()
@@ -45,6 +45,18 @@ class EntryLauncherTest {
 
     @Test
     fun otherAppsUntouched() = assertEquals("--x", argsSeen(chromium = false))
+
+    @Test
+    fun chromiumX11GetsForcedDpr() = assertEquals(
+        "--x --ozone-platform=x11 --no-sandbox --force-device-scale-factor=3.0",
+        argsSeen(chromium = true, exec = "app --x --ozone-platform=x11", dsf = 3f),
+    )
+
+    @Test
+    fun chromiumWaylandKeepsServerScale() = assertEquals(
+        "--x --ozone-platform=wayland --no-sandbox",
+        argsSeen(chromium = true, exec = "app --x --ozone-platform=wayland", dsf = 3f),
+    )
 
     @Test
     fun activationTokenExported() {

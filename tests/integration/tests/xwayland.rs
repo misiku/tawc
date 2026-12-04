@@ -710,8 +710,8 @@ fn test_es2gears_x11_renders_via_ahb() {
             .wlegl_create_buffer_total
             .saturating_sub(before.wlegl_create_buffer_total);
         if create_count >= 100
-            && state.last_wlegl_width == state.output_logical_w as u32
-            && state.last_wlegl_height == state.output_logical_h as u32
+            && state.last_wlegl_width == state.x11_client_size().0
+            && state.last_wlegl_height == state.x11_client_size().1
         {
             break;
         }
@@ -719,13 +719,13 @@ fn test_es2gears_x11_renders_via_ahb() {
             Instant::now() < deadline,
             "es2gears_x11 pipe never got healthy: {create_count} AHB \
              imports (want >=100; low means SHM fallback or dropped \
-             presents), last AHB {}x{} vs host logical {}x{} (mismatch \
+             presents), last AHB {}x{} vs X11 client {}x{} (mismatch \
              means the TAWC-DRI ConfigureNotify event channel is \
              broken). before={before:?} state={state:?}",
             state.last_wlegl_width,
             state.last_wlegl_height,
-            state.output_logical_w,
-            state.output_logical_h,
+            state.x11_client_size().0,
+            state.x11_client_size().1,
         );
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -788,22 +788,22 @@ fn test_es2gears_x11_default_platform_renders() {
             .wlegl_create_buffer_total
             .saturating_sub(before.wlegl_create_buffer_total);
         if create_count >= 100
-            && state.last_wlegl_width == state.output_logical_w as u32
-            && state.last_wlegl_height == state.output_logical_h as u32
+            && state.last_wlegl_width == state.x11_client_size().0
+            && state.last_wlegl_height == state.x11_client_size().1
         {
             break;
         }
         assert!(
             Instant::now() < deadline,
             "default-platform es2gears_x11 never got healthy: {create_count} \
-             AHB imports, last AHB {}x{} vs host logical {}x{}. A zero-ish \
+             AHB imports, last AHB {}x{} vs X11 client {}x{}. A zero-ish \
              count usually means the client crashed in EGL init (the Xlib \
              Display* was treated as a wl_display*) instead of selecting the \
              x11 platform. before={before:?} state={state:?}",
             state.last_wlegl_width,
             state.last_wlegl_height,
-            state.output_logical_w,
-            state.output_logical_h,
+            state.x11_client_size().0,
+            state.x11_client_size().1,
         );
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -849,14 +849,12 @@ fn test_vulkan_x11_surface_extensions() {
     // currentExtent vkx11-test sees) is the final size.
     let state = compositor::query_state(TIMEOUT).expect("query compositor state");
     for wsi in ["xcb", "xlib"] {
-        let expected = format!(
-            "{wsi} surface ok {}x{}",
-            state.output_logical_w, state.output_logical_h
-        );
+        let (client_w, client_h) = state.x11_client_size();
+        let expected = format!("{wsi} surface ok {client_w}x{client_h}");
         assert!(
             stdout.contains(&expected),
-            "vkx11-test {wsi} surface was not created at the host size \
-             ({expected}) — the configure wait did not land:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            "vkx11-test {wsi} surface was not created at the X11 client \
+             size ({expected}) — the configure wait did not land:\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
     }
 }
@@ -886,21 +884,21 @@ fn assert_vkcube_x11_wsi(wsi: &str) {
         let creates = state
             .wlegl_create_buffer_total
             .saturating_sub(before.wlegl_create_buffer_total);
-        let size_ok = state.last_wlegl_width == state.output_logical_w as u32
-            && state.last_wlegl_height == state.output_logical_h as u32;
+        let size_ok = state.last_wlegl_width == state.x11_client_size().0
+            && state.last_wlegl_height == state.x11_client_size().1;
         if creates >= 20 && state.x11_surfaces_with_host >= 1 && size_ok {
             break state;
         }
         assert!(
             Instant::now() < deadline,
             "vkcube --wsi {wsi} pipe never got healthy: {creates} AHB imports, \
-             x11_surfaces_with_host={}, last AHB {}x{} vs host logical {}x{}. \
+             x11_surfaces_with_host={}, last AHB {}x{} vs X11 client {}x{}. \
              before={before:?} state={state:?}",
             state.x11_surfaces_with_host,
             state.last_wlegl_width,
             state.last_wlegl_height,
-            state.output_logical_w,
-            state.output_logical_h,
+            state.x11_client_size().0,
+            state.x11_client_size().1,
         );
         std::thread::sleep(Duration::from_millis(200));
     };
@@ -993,8 +991,8 @@ fn test_eglx11_triangle_pixels_on_screen() {
     let deadline = Instant::now() + Duration::from_secs(15);
     let state = loop {
         let state = compositor::query_state(TIMEOUT).expect("query compositor state");
-        if state.last_wlegl_width == state.output_logical_w as u32
-            && state.last_wlegl_height == state.output_logical_h as u32
+        if state.last_wlegl_width == state.x11_client_size().0
+            && state.last_wlegl_height == state.x11_client_size().1
             && state.x11_surfaces_with_host > 0
         {
             break state;
@@ -1060,4 +1058,44 @@ fn test_xwayland_cycles_do_not_leak() {
         after.len(),
         fd_growth(&before, &after)
     );
+}
+
+/// X11 clients share the compositor's GUI scale through Xwayland's
+/// per-client scale: the X window is configured in client pixels
+/// (logical * scale), the X screen is the physical output size, and the
+/// root Xft.dpi / XSETTINGS advertise 96 * scale so HiDPI toolkits pick
+/// the same scale as Wayland clients.
+#[test]
+#[cfg_attr(
+    tawc_skip_libhybris_on_target,
+    ignore = "xwayland skipped on x86 device"
+)]
+fn test_xwayland_client_scale_and_dpi() {
+    tawc_integration::helpers::test_init();
+
+    let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+    let (client_w, client_h) = state.x11_client_size();
+    let screen = format!("{}x{}", state.output_physical_w, state.output_physical_h);
+    let dpi = (96.0 * f64::from(state.output_scale)).round() as i32;
+
+    let bin = rootfs::ensure_x11_debug_app().expect("build x11-debug-app");
+    let mut app = DebugApp::start(BACKEND, &bin, "dpi", "DISPLAY=:0")
+        .expect("start x11-debug-app dpi");
+    app.wait_ready()
+        .expect("x11-debug-app did not map its X11 window");
+
+    app.wait_for_tag_value(
+        "WINDOW",
+        &format!("{client_w}x{client_h}"),
+        XWAYLAND_LAUNCH_TIMEOUT,
+    )
+    .expect("X11 window was not configured in client pixels (logical * GUI scale)");
+    app.wait_for_tag_value("SCREEN", &screen, XWAYLAND_LAUNCH_TIMEOUT)
+        .expect("Xwayland's X screen is not the physical output size");
+    app.wait_for_tag_value("XFT_DPI", &dpi.to_string(), XWAYLAND_LAUNCH_TIMEOUT)
+        .expect("root Xft.dpi was not advertised at 96 * GUI scale");
+
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
 }

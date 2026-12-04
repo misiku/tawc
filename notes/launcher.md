@@ -69,7 +69,10 @@ screen"), plus pinned shortcuts.
    resolves (`command -v` + `readlink -f`) next to
    `chrome_100_percent.pak`, or `/usr/lib/<name>/` has one, it appends
    `--no-sandbox` — Chromium-family apps (Chromium, ChatGPT) refuse to
-   run as root without it and ignore `ELECTRON_DISABLE_SANDBOX`.
+   run as root without it and ignore `ELECTRON_DISABLE_SANDBOX`. If the
+   entry's Exec explicitly selects X11 ozone (`--ozone-platform=x11`),
+   it also appends `--force-device-scale-factor=<Settings GUI scale>`
+   so X11 Chromium renders at the same DPR as Wayland clients.
    `UserRootfsSession` holds a session reason while the process lives.
    The pane clears the query and drops the IME (a 500 ms debounce stops
    a hardware Enter's key event + editor action double-launching); the

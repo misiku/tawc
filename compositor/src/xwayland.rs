@@ -39,8 +39,8 @@ use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, Regist
 use smithay::utils::{Logical, Rectangle, Size};
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
 use smithay::xwayland::{
-    xwm::{Reorder, ResizeEdge, WmWindowProperty, XwmId},
-    X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
+    xwm::{settings::Value as XSettingValue, Reorder, ResizeEdge, WmWindowProperty, XwmId},
+    X11Surface, X11Wm, XWayland, XWaylandClientData, XWaylandEvent, XwmHandler,
 };
 use smithay::reexports::wayland_server::{
     protocol::wl_surface::WlSurface,
@@ -381,6 +381,16 @@ fn start_xwayland(
         }
     };
 
+    // Give Xwayland the compositor's GUI scale before it binds wl_output /
+    // zxdg_output_v1 (that happens on a later dispatch). The X screen is
+    // then created at physical size and every X11 window is configured in
+    // client pixels (logical * scale).
+    let xwayland_scale = state.output_scale.fractional();
+    if let Some(data) = client.get_data::<XWaylandClientData>() {
+        data.compositor_state.set_client_scale(xwayland_scale);
+    }
+    state.xwayland_client = Some(client.clone());
+
     info!("xwayland: spawned Xwayland; waiting for Ready");
 
     let xwayland_client_for_handler = client.clone();
@@ -395,6 +405,7 @@ fn start_xwayland(
                 xwayland_client_for_handler.clone(),
             ) {
                 Ok(mut wm) => {
+                    advertise_dpi(&mut wm, data.output_scale.fractional());
                     let android_clipboard_active = current_data_device_selection_userdata(&data.seat)
                         .as_deref()
                         .is_some_and(|user_data| {
@@ -452,8 +463,38 @@ fn stop_xwayland(
     cleanup_xwayland_runtime_state(state);
 }
 
+/// Advertise the compositor's GUI scale to X11 clients: XSETTINGS for
+/// GTK and the root Xft.dpi X resource for Xft apps, Qt and Chromium.
+/// The Xft/DPI trio matches what GNOME's xsettings daemon sets, so GTK
+/// does not double-scale fonts.
+pub(crate) fn advertise_dpi(wm: &mut X11Wm, scale: f64) {
+    let dpi = (96.0 * scale).round().max(1.0);
+    let window_scale = scale.round().max(1.0) as i32;
+    let xft_dpi = (dpi * 1024.0).round() as i32;
+    let unscaled_dpi = (dpi / window_scale as f64 * 1024.0).round() as i32;
+
+    let settings = vec![
+        ("Xft/DPI".to_string(), XSettingValue::Integer(xft_dpi)),
+        (
+            "Gdk/WindowScalingFactor".to_string(),
+            XSettingValue::Integer(window_scale),
+        ),
+        (
+            "Gdk/UnscaledDPI".to_string(),
+            XSettingValue::Integer(unscaled_dpi),
+        ),
+    ];
+    if let Err(e) = wm.set_xsettings(settings.into_iter()) {
+        warn!("xwayland: set_xsettings failed: {e}");
+    }
+    if let Err(e) = wm.set_resource_manager(&format!("Xft.dpi:\t{}\n", dpi as i64)) {
+        warn!("xwayland: set_resource_manager failed: {e}");
+    }
+}
+
 fn cleanup_xwayland_runtime_state(state: &mut TawcState) {
     state.xdisplay = None;
+    state.xwayland_client = None;
 
     let clear_x11_clipboard = current_data_device_selection_userdata(&state.seat)
         .as_deref()

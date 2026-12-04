@@ -424,6 +424,65 @@ static int cmd_window(struct x11_app *app, int argc, char **argv)
     return 0;
 }
 
+/* Emits the X11 window/screen size and root Xft.dpi for the HiDPI
+ * integration test. The window is configured in client pixels, the X
+ * screen is the physical output size, and Xft.dpi is 96 * GUI scale. */
+static void emit_dpi_state(struct x11_app *app)
+{
+    Display *dpy = app->dpy;
+    int screen = DefaultScreen(dpy);
+    XWindowAttributes attrs;
+    char buf[128];
+
+    if (XGetWindowAttributes(dpy, app->win, &attrs)) {
+        snprintf(buf, sizeof(buf), "%dx%d", attrs.width, attrs.height);
+        debug_emit("WINDOW", buf);
+    }
+    snprintf(buf, sizeof(buf), "%dx%d", DisplayWidth(dpy, screen),
+             DisplayHeight(dpy, screen));
+    debug_emit("SCREEN", buf);
+
+    const char *res = XResourceManagerString(dpy);
+    const char *p = res ? strstr(res, "Xft.dpi:") : NULL;
+    if (p) {
+        p += strlen("Xft.dpi:");
+        while (*p == ' ' || *p == '\t' || *p == '\n')
+            p++;
+        snprintf(buf, sizeof(buf), "%d", atoi(p));
+        debug_emit("XFT_DPI", buf);
+    }
+}
+
+static int cmd_dpi(struct x11_app *app, int argc, char **argv)
+{
+    (void)argv;
+    if (argc != 0)
+        fatal("dpi takes no arguments");
+
+    emit_dpi_state(app);
+    int last_w = 0, last_h = 0;
+    while (running) {
+        XEvent ev;
+        if (!wait_x_event(app->dpy, &ev, 250)) {
+            /* Xft.dpi may land after the first configure (Xwayland's
+             * Ready handler runs after the triggering client connects);
+             * keep re-emitting so the test can pick it up. */
+            emit_dpi_state(app);
+            continue;
+        }
+        if (ev.type == Expose && ev.xexpose.window == app->win)
+            draw_window(app);
+        if (ev.type == ConfigureNotify && ev.xconfigure.window == app->win &&
+            (ev.xconfigure.width != last_w ||
+             ev.xconfigure.height != last_h)) {
+            last_w = ev.xconfigure.width;
+            last_h = ev.xconfigure.height;
+            emit_dpi_state(app);
+        }
+    }
+    return 0;
+}
+
 static char *join_args(int argc, char **argv)
 {
     size_t len = 0;
@@ -444,7 +503,7 @@ static char *join_args(int argc, char **argv)
 int main(int argc, char **argv)
 {
     if (argc < 2)
-        fatal("usage: %s paste-loop|copy <text>|window", argv[0]);
+        fatal("usage: %s paste-loop|copy <text>|window|dpi", argv[0]);
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -453,6 +512,7 @@ int main(int argc, char **argv)
         { "paste-loop", "paste-loop", cmd_paste_loop },
         { "copy", "copy <text>", cmd_copy },
         { "window", "window", cmd_window },
+        { "dpi", "dpi", cmd_dpi },
     };
     const struct command *cmd = NULL;
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {

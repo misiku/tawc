@@ -38,6 +38,8 @@ pub struct CompositorState {
     pub output_physical_h: i32,
     pub output_logical_w: i32,
     pub output_logical_h: i32,
+    /// Compositor GUI/output scale (the Settings value; e.g. 3.0).
+    pub output_scale: f32,
     /// Vsync ticks the compositor has handled; idle compositors don't tick.
     pub vsync_ticks: u64,
     /// `CLOCK_MONOTONIC` ns of the last vsync tick.
@@ -115,6 +117,17 @@ impl CompositorState {
         self.host_windows
             .split(',')
             .find_map(|entry| entry.strip_prefix(id)?.strip_prefix(':')?.parse().ok())
+    }
+
+    /// X11 windows are configured in client pixels:
+    /// `round(host_logical * output_scale)`. This can differ from
+    /// `output_physical_*` by 1 px at fractional scales.
+    pub fn x11_client_size(&self) -> (u32, u32) {
+        let scale = f64::from(self.output_scale);
+        (
+            (f64::from(self.output_logical_w) * scale).round() as u32,
+            (f64::from(self.output_logical_h) * scale).round() as u32,
+        )
     }
 }
 
@@ -225,6 +238,7 @@ fn parse_compositor_state_payload(payload: &str) -> Option<CompositorState> {
     let mut output_physical_h = None;
     let mut output_logical_w = None;
     let mut output_logical_h = None;
+    let mut output_scale = None;
     let mut vsync_ticks = None;
     let mut last_vsync_ns = None;
     let mut output_refresh_mhz = None;
@@ -267,6 +281,7 @@ fn parse_compositor_state_payload(payload: &str) -> Option<CompositorState> {
                 "output_physical_h" => output_physical_h = Some(val.parse().ok()?),
                 "output_logical_w" => output_logical_w = Some(val.parse().ok()?),
                 "output_logical_h" => output_logical_h = Some(val.parse().ok()?),
+                "output_scale" => output_scale = Some(val.parse().ok()?),
                 "vsync_ticks" => vsync_ticks = Some(val.parse().ok()?),
                 "last_vsync_ns" => last_vsync_ns = Some(val.parse().ok()?),
                 "output_refresh_mhz" => output_refresh_mhz = Some(val.parse().ok()?),
@@ -309,6 +324,7 @@ fn parse_compositor_state_payload(payload: &str) -> Option<CompositorState> {
         output_physical_h: output_physical_h.unwrap_or_default(),
         output_logical_w: output_logical_w.unwrap_or_default(),
         output_logical_h: output_logical_h.unwrap_or_default(),
+        output_scale: output_scale.unwrap_or(1.0),
         vsync_ticks: vsync_ticks.unwrap_or_default(),
         last_vsync_ns: last_vsync_ns.unwrap_or_default(),
         output_refresh_mhz: output_refresh_mhz.unwrap_or_default(),

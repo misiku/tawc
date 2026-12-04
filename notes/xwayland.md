@@ -192,7 +192,9 @@ of the box.
   compositor's initial window resize composited solid black: the
   compositor resizes each non-override-redirect X11 toplevel to its
   host activity's logical size (`configure_x11_toplevel_for_host`,
-  e.g. 300×300 → 540×1085), clients follow core ConfigureNotify and
+  e.g. 300×300 → 540×1085; XWM multiplies that by the X11 client scale
+  before sending, see "X11 client scale / HiDPI"), clients follow core
+  ConfigureNotify and
   reset their GL viewport, but libhybris's `X11NativeWindow` kept
   creation-time buffer dimensions — rendering a 540×1085 viewport into
   300×300 AHBs leaves only the clear color in the buffer. X11 has no
@@ -262,7 +264,8 @@ of the box.
   resized window (screencap), buffers follow to 540×1085
   (`last_wlegl_width/height`), releases flow (16k+ per short run).
   Regression nets: `xwayland::test_es2gears_x11_renders_via_ahb` now
-  asserts the last AHB dims equal the host logical size,
+  asserts the last AHB dims equal the host logical size times the
+  X11 client scale (see "X11 client scale / HiDPI" below),
   `xwayland::test_eglx11_triangle_pixels_on_screen` does a pixel-level
   screencap assertion (blue triangle at screen centre), and
   `xwayland::test_tawc_dri_ahb_present_animated_loop` asserts the
@@ -780,6 +783,36 @@ cards, same as 5 Wayland-native terminals would. A right-click menu
 inside one of those xterms doesn't spawn anything — it lives on the
 xterm's task. xclock-style single-window apps still appear as one
 recents card.
+
+### X11 client scale / HiDPI
+
+Xwayland is a single Wayland client, so Smithay's per-client scale
+(`CompositorClientState::set_client_scale`) applies to every X11 window.
+TAWC sets it to the Settings **GUI scale** (`Settings.outputScale`) right
+after spawning Xwayland, before its `wl_output`/`xdg_output` bind, so:
+
+- XWM configures each X11 toplevel in **client pixels**
+  (`logical * scale`); `SurfaceView` maps committed buffers back to
+  Smithay-logical by dividing by the same scale, and pointer/touch
+  coordinates are converted logical -> client internally. TAWC's
+  renderer, placement and input code need no scale handling.
+- Xwayland's X screen becomes the physical output size (xdg-output
+  logical size = physical/scale*client_scale).
+- On `X11Wm::start_wm`, TAWC advertises the matching DPI: XSETTINGS
+  `Xft/DPI = 96*scale*1024`, `Gdk/WindowScalingFactor = round(scale)`,
+  `Gdk/UnscaledDPI` (GNOME's trio, so GTK doesn't double-scale fonts),
+  and the root `RESOURCE_MANAGER` entry `Xft.dpi = 96*scale` for Xft
+  apps (xterm), Qt and Chromium.
+- Runtime GUI-scale changes update `client_scale`, re-advertise DPI and
+  republish the output; clients that follow ConfigureNotify resize, but
+  `Xft.dpi` is read once — restart xterm/Chromium/Qt apps after a scale
+  change. GTK follows XSETTINGS live.
+
+Limitations: all X11 apps share one scale (no per-app opt-out without
+restarting Xwayland); apps that ignore DPI draw 1x content into the
+larger window and look small; fractional scales round X11 sizes.
+`-hidpi` is *not* used: it is rootful-only and a no-op under TAWC's
+rootless Xwayland.
 
 ### Initial window size and the first swapchain
 

@@ -12,6 +12,7 @@ import me.phie.tawc.GraphicsBackend
 import me.phie.tawc.MainActivity
 import me.phie.tawc.PointerEmulation
 import me.phie.tawc.R
+import me.phie.tawc.Settings
 import me.phie.tawc.compositor.CompositorActivity
 import me.phie.tawc.compositor.NativeBridge
 import me.phie.tawc.install.Installation
@@ -166,7 +167,8 @@ object EntryLauncher {
             if (token == null) LaunchRegistry.dispatch(launch.id, LaunchEvent.Detached)
             val proc = try {
                 UserRootfsSession.startInside(
-                    appContext, method, rootfs, guiCommand(entry.exec, token, entry.env), graphics,
+                    appContext, method, rootfs,
+                    guiCommand(entry.exec, token, entry.env, Settings.outputScale), graphics,
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "launch ${entry.id}: $e")
@@ -210,6 +212,7 @@ object EntryLauncher {
         exec: String,
         activationToken: String? = null,
         vars: Map<String, String> = emptyMap(),
+        deviceScaleFactor: Float = 1f,
     ): String {
         val tail = "</dev/null 2>&1"
         val env = envPrefix(vars) + (activationToken?.let {
@@ -219,10 +222,22 @@ object EntryLauncher {
         // Probe the program, not a leading `env K=V` in a packaged Exec.
         val argv0 = execArgv0(DesktopEntryFile.splitExec(exec).command) ?: return "$env$exec $tail"
         val pak = "chrome_100_percent.pak"
+        // X11 Chromium does not get wl_output scale; force its DPR to the
+        // compositor's GUI scale when it explicitly selects X11 ozone.
+        // Wayland Chromium already gets the scale from the compositor.
+        val wantsX11 = Regex("--ozone-platform(?:-hint)?=x11", RegexOption.IGNORE_CASE)
+            .containsMatchIn(exec)
+        val forceDpr = if (wantsX11 && deviceScaleFactor > 1f &&
+            !exec.contains("force-device-scale-factor")
+        ) {
+            " --force-device-scale-factor=$deviceScaleFactor"
+        } else {
+            ""
+        }
         val probe = "_tawc_ns=; if _p=$(command -v -- ${Sh.quote(argv0)}) && " +
             "_p=$(readlink -f -- \"\$_p\") && " +
             "{ [ -e \"\${_p%/*}/$pak\" ] || [ -e \"/usr/lib/\${_p##*/}/$pak\" ]; }; " +
-            "then _tawc_ns=--no-sandbox; fi; "
+            "then _tawc_ns=\"--no-sandbox$forceDpr\"; fi; "
         return "$env$probe$exec \$_tawc_ns $tail"
     }
 

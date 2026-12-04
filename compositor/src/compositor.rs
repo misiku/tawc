@@ -303,6 +303,9 @@ pub struct TawcState {
     /// X display number Xwayland is listening on. None until the
     /// XWayland Ready event arrives.
     pub xdisplay: Option<u32>,
+    /// Wayland client object for the running Xwayland, retained so runtime
+    /// GUI-scale changes can update its client scale.
+    pub xwayland_client: Option<Client>,
 
     pub render: crate::render::LazyRenderState,
     /// The single output object tracked today. Its `wl_output` global exists
@@ -478,6 +481,7 @@ impl TawcState {
             xwm: None,
             x11_surfaces: Vec::new(),
             xdisplay: None,
+            xwayland_client: None,
             render,
             output,
             advertised_output_host: None,
@@ -639,6 +643,17 @@ impl TawcState {
                 fractional.set_preferred_scale(scale.fractional());
             });
         });
+    }
+
+    /// Update the Xwayland client scale used for logical <-> X11 coordinate
+    /// conversion. XWM configures X windows in client pixels (logical *
+    /// scale) and maps committed buffers back by dividing by this value.
+    pub fn set_xwayland_client_scale(&self, scale: f64) {
+        if let Some(client) = self.xwayland_client.as_ref() {
+            if let Some(data) = client.get_data::<XWaylandClientData>() {
+                data.compositor_state.set_client_scale(scale);
+            }
+        }
     }
 
     pub fn host_logical_size(&self, host_id: &ActivityId) -> Option<(i32, i32)> {

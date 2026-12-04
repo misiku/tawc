@@ -1621,6 +1621,10 @@ fn apply_output_scale(state: &mut TawcState, scale: OutputScale) {
     }
 
     state.output_scale = scale;
+    state.set_xwayland_client_scale(scale.fractional());
+    if let Some(wm) = state.xwm.as_mut() {
+        crate::xwayland::advertise_dpi(wm, scale.fractional());
+    }
     for host in state.hosts.values_mut() {
         host.update_scale(scale);
     }
@@ -1635,6 +1639,12 @@ fn apply_output_scale(state: &mut TawcState, scale: OutputScale) {
     } else {
         // No host yet: keep the provisional startup mode, re-derived at
         // the new scale.
+        state.set_output_mode(state.output_physical_size);
+    }
+    // The xdg-output logical size is physical/scale*client_scale; when
+    // Xwayland is running, make sure the new client scale is advertised
+    // even if the output mode itself did not change.
+    if state.xwayland_client.is_some() {
         state.set_output_mode(state.output_physical_size);
     }
     state.sync_desktop_hosts();
