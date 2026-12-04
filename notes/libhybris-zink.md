@@ -1,15 +1,17 @@
 # libhybris + Zink backend
 
-**Status:** windowed GL works on Vulkan 1.3 hardware, on **Wayland and
-X11 (EGL)**. On OnePlus Pad 2 (Adreno 830, vendor Vulkan 1.3.284) Zink
-initializes and presents through the Android-WSI AHB swapchain;
-`es2gears_wayland`, `glmark2-es2-wayland`, `es2gears_x11` and desktop
-GL 3.3 clients run without faults now that the window EGL config is
-RGBA-ordered (see "Device findings (2026-12-04)" and "EGL on X11"
-below). GLX is not supported. The backend stays marked "(currently
-unsupported)" in Settings, and the GL tests stay ignored until that is
-re-enabled deliberately. Older Vulkan 1.1 Adreno devices still fail
-Zink's feature gate before rendering (see "Device findings" below).
+**Status: supported on Vulkan 1.3 hardware.** Windowed GL works on
+**Wayland and X11 (EGL)**. On OnePlus Pad 2 (Adreno 830, vendor Vulkan
+1.3.284) Zink initializes and presents through the Android-WSI AHB
+swapchain; `es2gears_wayland`, `glmark2-es2-wayland`, `es2gears_x11`
+and desktop GL 3.3 clients run without faults now that the window EGL
+config is RGBA-ordered (see "Device findings (2026-12-04)" and "EGL on
+X11" below). GLX is not supported. The suite's Zink tests stay
+`#[ignore]`d so the shared device matrix (which still includes Vulkan
+1.1 phones) doesn't fail; run them with `cargo test -- --ignored` (or
+`scripts/run-integration-tests.sh … -- --ignored`) on a Vulkan-1.3
+device. Older Vulkan 1.1 Adreno devices still fail Zink's feature gate
+before rendering (see "Device findings" below).
 
 Four fixes were needed to get this far: the Mesa patch selects the
 software EGLDevice on the no-DRM Kopper path, libhybris's Vulkan
@@ -368,7 +370,7 @@ app landing as AHB via libhybris's Vulkan WSI).
   crashed inside `libtawcroot.so+0x3988` regardless of Zink/llvmpipe,
   suspected tawcroot syscall-handler issue in the mesa init path.
   Unverified since and tawcroot has changed a lot; re-check if kitty
-  misbehaves once a Zink-capable device lands.
+  misbehaves on the Vulkan-1.3 hardware now that Zink works there.
 
 ## Relationship to the retired dispatcher plan
 

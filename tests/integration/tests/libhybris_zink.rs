@@ -9,16 +9,14 @@
 //! stack is plumbed correctly: Vulkan still hits libhybris, and GL
 //! hits Zink (not the silent llvmpipe fallback).
 //!
-//! The GL/Zink path is gated on the vendor Adreno Vulkan exposing
-//! `VK_KHR_dynamic_rendering` (Vulkan 1.3-era extension). On test
-//! devices to date — OnePlus 9 / Android 14 / Adreno 660v2 (Vulkan
-//! 1.1.128) and Pixel 4a / Android 16 / Adreno 618 (Vulkan 1.1.128) —
-//! the vendor driver is too old and Zink declines to init. The Mesa
-//! patch (`deps/mesa-patches/mesa/06-tawc-zink-nokms.patch`) is the
-//! plumbing; `test_eglinfo_reports_zink_renderer` is `#[ignore]`d
-//! today and the day a Vulkan-1.3 device lands the attribute comes
-//! off (or we run `cargo test -- --ignored` to check whether it
-//! passes).
+//! The GL/Zink path needs the vendor Vulkan to expose
+//! `VK_KHR_dynamic_rendering` and friends (Vulkan 1.3). The Adreno 830
+//! / vendor Vulkan 1.3.284 passes and the backend is supported there.
+//! Older test devices — OnePlus 9 / Adreno 660v2 and Pixel 4a /
+//! Adreno 618 (both Vulkan 1.1.128) — still fail Zink's feature gate,
+//! so the GL tests stay `#[ignore]`d and are run explicitly with
+//! `cargo test -- --ignored` on Vulkan-1.3 hardware. The Mesa patches
+//! (`deps/mesa-patches/mesa/06-*` / `07-*`) are the plumbing.
 //!
 //! libhybris is aarch64-only in tawc. `scripts/run-integration-tests.sh`
 //! marks the active tests in this module ignored on x86 devices.
@@ -82,7 +80,7 @@ fn test_vulkaninfo_loads_android_driver() {
 /// 1.3 — see module doc. Runs unconditionally so a future device with
 /// a current Adreno driver lights up the path.
 #[test]
-#[ignore = "libhybris+zink not yet working"]
+#[ignore = "requires Vulkan 1.3; run with --ignored on Zink-capable hardware"]
 fn test_eglinfo_reports_zink_renderer() {
     tawc_integration::helpers::test_init();
 
@@ -133,7 +131,7 @@ fn test_eglinfo_reports_zink_renderer() {
 /// libvulkan, bypassing Zink. The test passes (an AHB lands) but
 /// proves nothing about Zink.
 #[test]
-#[ignore = "libhybris+zink not yet working"]
+#[ignore = "requires Vulkan 1.3; run with --ignored on Zink-capable hardware"]
 fn test_weston_simple_egl_renders_via_ahb() {
     tawc_integration::helpers::test_init();
     let mut app = launch_and_wait_for_ahb(
@@ -163,7 +161,7 @@ fn test_weston_simple_egl_renders_via_ahb() {
 /// TAWC-DRI. `eglinfo -p x11` pins the X11 platform so the Wayland
 /// section can't mask a broken X11 init.
 #[test]
-#[ignore = "libhybris+zink X11 coverage; run with --ignored on a Vulkan-1.3 device"]
+#[ignore = "requires Vulkan 1.3; run with --ignored on Zink-capable hardware"]
 fn test_eglinfo_x11_reports_zink_renderer() {
     tawc_integration::helpers::test_init();
 
@@ -203,7 +201,7 @@ fn test_eglinfo_x11_reports_zink_renderer() {
 /// the frame-pacing / buffer-release regression net for the Kopper X11
 /// path, which uses async present (unlike Wayland).
 #[test]
-#[ignore = "libhybris+zink X11 coverage; run with --ignored on a Vulkan-1.3 device"]
+#[ignore = "requires Vulkan 1.3; run with --ignored on Zink-capable hardware"]
 fn test_es2gears_x11_renders_via_ahb_zink() {
     tawc_integration::helpers::test_init();
 
@@ -252,7 +250,7 @@ fn test_es2gears_x11_renders_via_ahb_zink() {
 /// the vendor WSI's RGBA_8888 AHB hangs the Adreno GPU; the trace also
 /// proves sustained presents with no VK_ERROR_DEVICE_LOST.
 #[test]
-#[ignore = "libhybris+zink X11 coverage; run with --ignored on a Vulkan-1.3 device"]
+#[ignore = "requires Vulkan 1.3; run with --ignored on Zink-capable hardware"]
 fn test_es2gears_x11_zink_swapchain_format() {
     tawc_integration::helpers::test_init();
 
@@ -299,7 +297,7 @@ fn test_es2gears_x11_zink_swapchain_format() {
 /// Desktop OpenGL (not GLES) on X11: a GLSL 330 core triangle through
 /// EGL + Zink must report the Zink renderer and keep shipping AHBs.
 #[test]
-#[ignore = "libhybris+zink X11 coverage; run with --ignored on a Vulkan-1.3 device"]
+#[ignore = "requires Vulkan 1.3; run with --ignored on Zink-capable hardware"]
 fn test_desktop_gl33_x11_renders_via_zink() {
     tawc_integration::helpers::test_init();
 

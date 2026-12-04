@@ -49,7 +49,7 @@
 
     <string name="settings_graphics_driver">Graphics driver</string>
     <string name="graphics_backend_libhybris_detail">Best performance, some apps may not work</string>
-    <string name="graphics_backend_libhybris_zink_detail">(currently unsupported)</string>
+    <string name="graphics_backend_libhybris_zink_detail">Desktop OpenGL; requires Vulkan 1.3</string>
     <string name="graphics_backend_gfxstream_detail">(currently unsupported)</string>
     <string name="graphics_backend_cpu_detail">Slower, better compatibility</string>
     <string name="settings_compatibility">Compatibility</string>

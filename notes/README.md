@@ -35,7 +35,7 @@ Start here when looking for durable project context. `AGENTS.md` keeps only alwa
 - [gpu-strategy.md](gpu-strategy.md) - overall GPU strategy and buffer-sharing background; libhybris is the working production default.
 - [wsi-layer.md](wsi-layer.md) - libhybris Wayland EGL/Vulkan WSI details.
 - [gfxstream-bridge.md](gfxstream-bridge.md) - experimental gfxstream/kumquat backend; Vulkan via AHB works on physical hardware, but it is partial and not production-ready.
-- [libhybris-zink.md](libhybris-zink.md) - implemented libhybris+Zink backend; blocked on currently available Vulkan 1.1 hardware.
+- [libhybris-zink.md](libhybris-zink.md) - libhybris+Zink backend (desktop GL via Mesa/Zink); supported on Vulkan 1.3+ hardware, Wayland and X11 EGL.
 - [xwayland.md](xwayland.md) - bionic-built Xwayland, TAWC-DRI, and X11 client support.
 
 ## Input And Apps
