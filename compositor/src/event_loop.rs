@@ -1262,7 +1262,13 @@ fn after_dispatch(data: &mut TawcState, vsync: &crate::vsync::Vsync) {
         error!("flush_clients error: {}", e);
     }
 
-    if (data.needs_render || data.frame_callbacks_pending) && visible_host_renderable(data) {
+    // Frame callbacks only need a visible space; rendering also needs the
+    // host's EGLSurface. Keeping these separate matters after resume: a
+    // host can register and render directly before its surface is
+    // attachable, and the pending callbacks must still get a tick.
+    let callbacks_ready = data.frame_callbacks_pending
+        && data.desktop.visible_space(&data.hosts).is_some();
+    if callbacks_ready || (data.needs_render && visible_host_renderable(data)) {
         vsync.request();
     }
 }
@@ -1280,10 +1286,16 @@ fn frame_tick(data: &mut TawcState, time_ns: i64) {
     // tick, so this frame's content can't change under the render. Sent
     // even when nothing renders, so visible clients that committed without
     // new content keep animating.
-    data.frame_callbacks_pending = false;
-    render::send_frame_callbacks(data, time);
-    if let Err(e) = data.display_handle.flush_clients() {
-        error!("flush_clients error in frame tick: {}", e);
+    //
+    // None of that is possible without a visible space. Keep the pending
+    // flag in that case: a background tick must not consume callbacks it
+    // cannot answer, or clients waiting for one stall forever.
+    if data.desktop.visible_space(&data.hosts).is_some() {
+        data.frame_callbacks_pending = false;
+        render::send_frame_callbacks(data, time);
+        if let Err(e) = data.display_handle.flush_clients() {
+            error!("flush_clients error in frame tick: {}", e);
+        }
     }
 
     // Only the foreground bound host renders. Background hosts neither
@@ -1656,15 +1668,14 @@ fn live_surfaces(state: &TawcState) -> Vec<WlSurface> {
 /// `Activated`/`Suspended` configure events. Only sends a configure when
 /// the pending state actually changed — Vulkan WSI clients (vkcube) hang
 /// after recreating their swapchain on a redundant Activated configure
-/// that arrives mid-frame, so we go through `send_pending_configure`
-/// rather than the unconditional `send_configure` and skip the no-op
-/// case where the state already matched.
+/// that arrives mid-frame — and `send_pending_toplevel_configure` also
+/// withholds it from a client that is still animating.
 fn set_host_foreground(state: &mut TawcState, host_id: &crate::host::ActivityId, foreground: bool) {
     let host_ready = state.host_logical_size(host_id).is_some();
     for t in state.wayland_toplevels_for_host(host_id) {
         set_toplevel_activated(&t, foreground);
         if host_ready {
-            t.send_pending_configure();
+            crate::compositor::send_pending_toplevel_configure(&t, None);
         }
     }
     if let Some(host) = state.hosts.get_mut(host_id) {
@@ -1710,8 +1721,8 @@ fn reconfigure_all_toplevels(state: &mut TawcState) {
         else {
             continue;
         };
-        if state.configure_toplevel_for_host(toplevel, host_id).is_some() {
-            toplevel.send_pending_configure();
+        if let Some(size) = state.configure_toplevel_for_host(toplevel, host_id) {
+            crate::compositor::send_pending_toplevel_configure(toplevel, Some(size));
         }
     }
 

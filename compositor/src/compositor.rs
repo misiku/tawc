@@ -34,7 +34,7 @@ use smithay::reexports::wayland_protocols_misc::server_decoration::server::{
 use smithay::utils::{Logical, Point, Rectangle, Serial, Size};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
-    self, CompositorClientState, CompositorHandler, CompositorState,
+    self, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
 };
 use smithay::wayland::fractional_scale::{
     self, FractionalScaleHandler, FractionalScaleManagerState,
@@ -709,7 +709,7 @@ impl TawcState {
         for toplevel in self.wayland_toplevels_for_host(host_id) {
             set_toplevel_fullscreen_state(&toplevel, fullscreen, None);
             if host_ready {
-                toplevel.send_pending_configure();
+                send_pending_toplevel_configure(&toplevel, None);
             }
         }
     }
@@ -1062,6 +1062,114 @@ fn force_server_side_decoration(toplevel: &ToplevelSurface) {
     });
 }
 
+/// Size carried by the last configure actually sent to a toplevel.
+/// Lets us tell a real resize from a state-only configure.
+#[derive(Default)]
+struct LastConfigureSize(std::cell::Cell<Option<(i32, i32)>>);
+
+/// Set when the compositor answers a surface's frame callback and cleared
+/// when the client commits. Covers the gap between the tick that sends
+/// `wl_callback.done` and the commit that follows, during which the client
+/// is still mid-frame but `SurfaceAttributes` no longer lists a pending
+/// callback.
+#[derive(Default)]
+struct AwaitingFrameCommit(std::cell::Cell<bool>);
+
+fn surface_has_frame_callback(surface: &WlSurface) -> bool {
+    compositor::with_states(surface, |data| {
+        let mut cached = data.cached_state.get::<SurfaceAttributes>();
+        !cached.current().frame_callbacks.is_empty()
+            || !cached.pending().frame_callbacks.is_empty()
+    })
+}
+
+/// Whether the client is mid-frame: it holds a frame callback, or we just
+/// answered one and its commit has not come back yet.
+pub fn surface_awaits_frame(surface: &WlSurface) -> bool {
+    compositor::with_states(surface, |data| {
+        let awaiting = data
+            .data_map
+            .get::<AwaitingFrameCommit>()
+            .is_some_and(|state| state.0.get());
+        awaiting
+            || {
+                let mut cached = data.cached_state.get::<SurfaceAttributes>();
+                !cached.current().frame_callbacks.is_empty()
+                    || !cached.pending().frame_callbacks.is_empty()
+            }
+    })
+}
+
+/// Called from the frame tick for each visible surface that has a callback
+/// waiting, just before the callback is answered.
+pub fn mark_frame_callback_sent(surface: &WlSurface) {
+    if !surface_has_frame_callback(surface) {
+        return;
+    }
+    compositor::with_states(surface, |data| {
+        data.data_map
+            .get_or_insert(AwaitingFrameCommit::default)
+            .0
+            .set(true);
+    });
+}
+
+/// Every commit ends the mid-frame window that started with the callback.
+pub fn clear_awaiting_frame_commit(surface: &WlSurface) {
+    compositor::with_states(surface, |data| {
+        if let Some(awaiting) = data.data_map.get::<AwaitingFrameCommit>() {
+            awaiting.0.set(false);
+        }
+    });
+}
+
+pub fn record_toplevel_configure_size(toplevel: &ToplevelSurface, size: (i32, i32)) {
+    compositor::with_states(toplevel.wl_surface(), |data| {
+        data.data_map
+            .get_or_insert(LastConfigureSize::default)
+            .0
+            .set(Some(size));
+    });
+}
+
+fn last_toplevel_configure_size(toplevel: &ToplevelSurface) -> Option<(i32, i32)> {
+    compositor::with_states(toplevel.wl_surface(), |data| {
+        data.data_map
+            .get::<LastConfigureSize>()
+            .and_then(|size| size.0.get())
+    })
+}
+
+/// Send a pending toplevel configure unless it would only repeat the size
+/// the client already has while the client is mid-frame.
+///
+/// `size` is the size the caller just configured (`Some`) or `None` for a
+/// state-only change (focus, decoration, ...). A skipped configure leaves
+/// its state pending; the next real resize sends it along.
+///
+/// vkcube's Vulkan WSI wedges when an Activated/Suspended configure lands
+/// between two of its commits, so state-only configures are withheld from
+/// an actively animating client. Idle clients still see them.
+pub fn send_pending_toplevel_configure(
+    toplevel: &ToplevelSurface,
+    size: Option<(i32, i32)>,
+) -> bool {
+    let size_unchanged = match size {
+        Some(size) => last_toplevel_configure_size(toplevel) == Some(size),
+        None => true,
+    };
+    if size_unchanged && surface_awaits_frame(toplevel.wl_surface()) {
+        return false;
+    }
+    let sent = toplevel.send_pending_configure().is_some();
+    if sent {
+        if let Some(size) = size {
+            record_toplevel_configure_size(toplevel, size);
+        }
+    }
+    sent
+}
+
 // ---------------------------------------------------------------------------
 // Smithay handler impls
 // ---------------------------------------------------------------------------
@@ -1107,6 +1215,7 @@ impl CompositorHandler for TawcState {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        clear_awaiting_frame_commit(surface);
         self.popup_manager.commit(surface);
         // Catch up only the X11Surface backed by this committed
         // wl_surface. `after_dispatch` does the wider Xwayland race-closing
@@ -1155,8 +1264,9 @@ impl XdgShellHandler for TawcState {
             );
         });
         set_toplevel_fullscreen_state(&surface, self.host_fullscreen(&assignment.host), None);
-        if self.configure_toplevel_for_host(&surface, &assignment.host).is_some() {
+        if let Some(size) = self.configure_toplevel_for_host(&surface, &assignment.host) {
             surface.send_configure();
+            record_toplevel_configure_size(&surface, size);
         } else {
             info!(
                 "Deferring initial configure for {:?} until host {} registers",
@@ -1267,7 +1377,7 @@ impl XdgShellHandler for TawcState {
             crate::set_activity_fullscreen_from_native(&host_id, true);
         } else {
             set_toplevel_fullscreen_state(&surface, true, output);
-            surface.send_pending_configure();
+            send_pending_toplevel_configure(&surface, None);
         }
     }
 
@@ -1278,7 +1388,7 @@ impl XdgShellHandler for TawcState {
             crate::set_activity_fullscreen_from_native(&host_id, false);
         } else {
             set_toplevel_fullscreen_state(&surface, false, None);
-            surface.send_pending_configure();
+            send_pending_toplevel_configure(&surface, None);
         }
     }
 
@@ -1315,8 +1425,8 @@ impl XdgShellHandler for TawcState {
             }
         }
         if let Some(host_id) = self.desktop.assigned_host(&root).cloned() {
-            if self.configure_toplevel_for_host(&surface, &host_id).is_some() {
-                surface.send_pending_configure();
+            if let Some(size) = self.configure_toplevel_for_host(&surface, &host_id) {
+                send_pending_toplevel_configure(&surface, Some(size));
             }
         }
     }
@@ -1399,7 +1509,7 @@ impl XdgDecorationHandler for TawcState {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
         force_server_side_decoration(&toplevel);
         if self.toplevel_host_ready(&toplevel) {
-            toplevel.send_pending_configure();
+            send_pending_toplevel_configure(&toplevel, None);
         }
     }
 
@@ -1410,14 +1520,14 @@ impl XdgDecorationHandler for TawcState {
     ) {
         force_server_side_decoration(&toplevel);
         if self.toplevel_host_ready(&toplevel) {
-            toplevel.send_pending_configure();
+            send_pending_toplevel_configure(&toplevel, None);
         }
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
         force_server_side_decoration(&toplevel);
         if self.toplevel_host_ready(&toplevel) {
-            toplevel.send_pending_configure();
+            send_pending_toplevel_configure(&toplevel, None);
         }
     }
 }

@@ -386,6 +386,26 @@ swapchain enough that vkcube wedges after two frames. This applies to
 back-to-back with the same size and the second configure is what trips
 the WSI.
 
+Going further, **state-only configures are withheld from a client that
+is mid-frame**. All toplevel configure sends go through
+`compositor::send_pending_toplevel_configure(toplevel, size)`, which
+compares `size` against the size of the last configure actually sent
+(tracked in the wl_surface's `LastConfigureSize`) and skips the send
+when the size is unchanged and the surface `surface_awaits_frame()` —
+it has a pending `wl_surface.frame` callback, or we just answered one
+and its commit has not come back (`AwaitingFrameCommit`, see
+[rendering.md](rendering.md)). The skipped Activated/Suspended state
+stays in Smithay's pending state and rides the next real resize
+configure. Skipping this is what makes vkcube survive
+background→foreground: the resume path used to deliver
+`configure(1131,772,array[4])` right after the client's first commit,
+wedging its swapchain. Idle clients (no pending callback, no recent
+callback answer) still receive Activated/Suspended, so a backgrounded
+GTK4/Firefox window still learns it is `Suspended`.
+
+Size-changing configures are never skipped; a real resize always goes
+out, even mid-frame.
+
 Efficiency consequences:
 
 - A backgrounded host costs the compositor only the per-frame state walk

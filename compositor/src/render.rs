@@ -34,6 +34,7 @@ use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::utils::user_data::UserDataMap;
 use smithay::utils::Monotonic;
 use smithay::wayland::presentation::Refresh;
+use smithay::wayland::seat::WaylandFocus;
 use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 use smithay::utils::{Buffer as BufferCoord, Physical, Rectangle, Scale, Size, Transform};
 
@@ -762,6 +763,11 @@ pub fn send_frame_callbacks(state: &TawcState, time: Duration) {
     };
 
     for window in visible_space.elements() {
+        // Mark before the callback is answered so a configure that arrives
+        // before the client's next commit still sees it as mid-frame.
+        if let Some(surface) = window.wl_surface() {
+            crate::compositor::mark_frame_callback_sent(&surface);
+        }
         window.send_frame(
             output,
             time,

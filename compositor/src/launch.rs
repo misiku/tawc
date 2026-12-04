@@ -157,9 +157,9 @@ impl TawcState {
         }
         let foreground = self.desktop.foreground_host() == Some(launch_host);
         for toplevel in self.wayland_toplevels_for_host(launch_host) {
-            if self.configure_toplevel_for_host(&toplevel, launch_host).is_some() {
+            if let Some(size) = self.configure_toplevel_for_host(&toplevel, launch_host) {
                 crate::event_loop::set_toplevel_activated(&toplevel, foreground);
-                toplevel.send_pending_configure();
+                crate::compositor::send_pending_toplevel_configure(&toplevel, Some(size));
             }
             if toplevel.wl_surface() == root {
                 self.update_wayland_window_metadata(&toplevel);

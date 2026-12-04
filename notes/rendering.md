@@ -211,11 +211,18 @@ Rendering follows Android's display vsync, on demand (`vsync.rs`,
 - `event_loop::after_dispatch` runs after every dispatch: Xwayland
   service, X11 association catch-up, dead window/popup/text-input cleanup,
   focus update on `toplevels_changed`, flush. It then arms vsync if
-  `needs_render` or `frame_callbacks_pending` is set and the visible host
-  has an EGL surface. Code that dirties state never arms anything itself.
+  `needs_render` is set and the visible host has an EGL surface, or if
+  `frame_callbacks_pending` and a visible space exists. The split matters
+  on resume: Register can render directly (clearing `needs_render` before
+  an EGL surface is attachable), and pending callbacks must still get a
+  tick. Code that dirties state never arms anything itself.
 - A vsync tick (`frame_tick`) first sends `wl_surface.frame` done to the
   visible host's windows and flushes, then renders the visible host if
-  `needs_render`. Callbacks first give clients the whole period: sending
+  `needs_render`. The pending flag and the callbacks are only cleared
+  when a visible space exists: a tick with no visible host (background,
+  SurfaceDestroyed) must not consume callbacks it cannot answer, or a
+  client that waits for one (Vulkan WSI) stalls forever. Callbacks first
+  give clients the whole period: sending
   them after render+swap (3–4 ms at 120 Hz) cost Firefox ~3 fps. Replies
   are dispatched only after the tick, so the render can't see half a
   frame. Every successful render answers `wp_presentation` feedback,
@@ -227,6 +234,12 @@ Rendering follows Android's display vsync, on demand (`vsync.rs`,
 - Every commit sets both `needs_render` and `frame_callbacks_pending`.
   They are separate because Register/SurfaceChanged render directly and
   clear `needs_render` without sending callbacks.
+- Sending a callback also sets a per-surface "awaiting commit" marker
+  (`AwaitingFrameCommit`, cleared on that surface's next commit). It
+  closes the gap between the tick and the client's reply, during which
+  `SurfaceAttributes` no longer lists the callback but the client is
+  still mid-frame; state-only xdg configures are withheld during it (see
+  [multi-activity.md](multi-activity.md)).
 - Idle (nothing committed, nothing dirty, or no visible bound host) means
   no ticks and no wakeups. A 250 ms timer covers the time-based work:
   `check_idle` and Xwayland start retries. `nativeStopCompositor` wakes
