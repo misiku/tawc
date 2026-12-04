@@ -566,6 +566,11 @@ PACMAN_EOF
      * font, and apps like foot exit without one.
      * Test/dev subsystems install their own deps via
      * `scripts/run-integration-tests.sh`.
+     *
+     * `wayland`/`libxcb`/`libx11`: DT_NEEDED by libhybris's Vulkan/EGL
+     * platform plugins (the default Vulkan plugin also implements
+     * VK_KHR_xcb/xlib_surface). `libx11` carries libX11-xcb.
      */
-    val DEFAULT_BASE_PACKAGES: List<String> = listOf("inetutils", "ttf-dejavu")
+    val DEFAULT_BASE_PACKAGES: List<String> =
+        listOf("inetutils", "ttf-dejavu", "wayland", "libxcb", "libx11")
 }

@@ -47,12 +47,19 @@ internal object AptCommon {
     // 5.4 phone kernels). The rootfs is systemd-less by design anyway, so
     // seed the standalone providers to steer the resolver away from it.
     // fonts-dejavu-core: a font, without which apps like foot exit.
+    // libwayland-egl0/libx11/libxcb*: the libhybris Vulkan/EGL platform
+    // plugins DT_NEED them; the default Vulkan plugin links the X11 libs
+    // unconditionally for VK_KHR_xcb/xlib_surface support.
     val DEFAULT_BASE_PACKAGES: List<String> = listOf(
         "ca-certificates",
         "dbus-x11",
         "fonts-dejavu-core",
         "libwayland-client0",
+        "libwayland-egl1",
         "libwayland-server0",
+        "libx11-6",
+        "libx11-xcb1",
+        "libxcb1",
         "systemd-standalone-sysusers",
         "systemd-standalone-tmpfiles",
     )

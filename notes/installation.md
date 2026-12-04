@@ -389,12 +389,14 @@ replaces them and rejoins at stage 5.
    shell that runs each chroot command, see *Mount lifecycle* below.)
 7. **PKG_INSTALL** — `pacman -Syyu --needed --noconfirm <basePackages>`
    followed by a package-cache clear (a `tawc` pacman hook drops the
-   cached `.pkg.tar.*`). The base set is deliberately **minimal**:
-   currently just `inetutils` (for `hostname`) and `ttf-dejavu` (a
-   font; foot and others exit without one); see
+   cached `.pkg.tar.*`). The base set stays **minimal** but also carries
+   the client libs libhybris's platform plugins DT_NEED: `inetutils`
+   (for `hostname`), `ttf-dejavu` (a font; foot and others exit without
+   one), and `wayland`/`libxcb`/`libx11` (libwayland-egl plus the
+   default Vulkan plugin's XCB/Xlib WSI deps); see
    `ArchPacmanCommon.DEFAULT_BASE_PACKAGES`. **No toolchain or desktop
    stack is installed at bootstrap** — the guest ships without
-   `base-devel`/`gcc`/`make`, wayland, gtk, weston, autotools, etc.;
+   `base-devel`/`gcc`/`make`, gtk, weston, autotools, etc.;
    the user installs whatever they need afterwards with `pacman -S`.
    The combined `-Syu --needed <pkgs>` form (rather than `-Syu`
    followed by `-S --needed`) avoids a version-skew window where the
@@ -1653,7 +1655,12 @@ key on.
 ## Debian sid: keep full systemd out of the install set
 
 The apt-family base list seeds `systemd-standalone-sysusers` +
-`systemd-standalone-tmpfiles` (`AptCommon.DEFAULT_BASE_PACKAGES`).
+`systemd-standalone-tmpfiles` (`AptCommon.DEFAULT_BASE_PACKAGES`). It
+also installs the libhybris platform plugins' runtime deps:
+`libwayland-client0`, `libwayland-server0`, `libwayland-egl1`,
+`libxcb1`, `libx11-6`, `libx11-xcb1` (the default Vulkan plugin
+implements `VK_KHR_xcb/xlib_surface`, so the X11 libs are required for
+every Vulkan client, not only X11 ones).
 Without a provider in the same install transaction, apt satisfies
 dbus-daemon's `systemd | systemd-standalone-tmpfiles |
 systemd-tmpfiles` alternative with its first branch — full systemd —
