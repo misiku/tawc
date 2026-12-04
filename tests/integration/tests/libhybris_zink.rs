@@ -340,3 +340,41 @@ fn test_desktop_gl33_x11_renders_via_zink() {
     );
     assert_compositor_clean();
 }
+
+/// Surfaceless EGL must initialize with Zink when there is no `/dev/dri`
+/// (patch 08). Chromium's Wayland-ozone GPU process depends on this: it
+/// asks ANGLE for a GBM/surfaceless offscreen display. Before the patch
+/// `eglinfo -p surfaceless` failed with EGL_NOT_INITIALIZED.
+#[test]
+#[ignore = "requires Vulkan 1.3; run with --ignored on Zink-capable hardware"]
+fn test_eglinfo_surfaceless_reports_zink() {
+    tawc_integration::helpers::test_init();
+
+    let out = adb::rootfs_run_with(BACKEND, "eglinfo -B -p surfaceless -a glcore")
+        .expect("failed to run eglinfo -p surfaceless in chroot");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    assert!(
+        out.status.success(),
+        "eglinfo -p surfaceless exited non-zero: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        out.status.code()
+    );
+    assert!(
+        stdout.to_lowercase().contains("surfaceless platform"),
+        "eglinfo didn't report the surfaceless platform.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.to_lowercase().contains("zink"),
+        "surfaceless EGL renderer is not Zink — patch 08's zink/kopper \
+         no-DRM fallback didn't engage?\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("llvmpipe"),
+        "surfaceless EGL fell back to llvmpipe.\nstdout:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("Android META-EGL"),
+        "surfaceless EGL loaded libhybris's libEGL instead of Mesa-Zink.\nstdout:\n{stdout}"
+    );
+}

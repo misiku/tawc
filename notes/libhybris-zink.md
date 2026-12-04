@@ -214,6 +214,42 @@ core; `es2gears_x11` swaps ~400 frames in 8 s with `format=37` and no
 `DEVICE_LOST`; a GLSL 330 desktop-GL X11 client renders 120 frames and
 exits cleanly.
 
+Chromium takes this path successfully with **X11 ozone + ANGLE on
+EGL**:
+
+```
+DISPLAY=:0 chromium --no-sandbox --ozone-platform=x11 \
+    --use-gl=angle --use-angle=gl-egl
+```
+
+CDP reports `gl=egl-angle, angle=opengl`, renderer
+`ANGLE (Mesa, zink Vulkan 1.3(Adreno 830), OpenGL ES 3.2 Mesa 25.3.6)`,
+`skiaBackendType=GaneshGL`, and `gpu_compositing`/`webgl` enabled;
+WebGL2 gets the same unmasked renderer. With Xwayland's client scale set
+from the Settings GUI scale and `Xft.dpi` advertised (see
+notes/xwayland.md "X11 client scale / HiDPI"), X11 Chromium also reports
+`devicePixelRatio == GUI scale` and renders at native pixels; launcher
+entries that explicitly select `--ozone-platform=x11` additionally get
+`--force-device-scale-factor=<GUI scale>` appended.
+
+**Wayland ozone** now also gets a GPU process (patch 08 +
+`TAWC_ZINK_SURFACELESS_GBM=1`): ANGLE asks the system EGL for
+`EGL_PLATFORM_GBM_MESA` with a NULL display (the GPU process has no
+`wl_display`/GBM device); Mesa's GBM init fails without `/dev/dri`, so
+the patch maps exactly that request to the surfaceless platform, whose
+zink/kopper no-DRM fallback then initializes. With
+`--ozone-platform=wayland --use-gl=angle --use-angle=gl-egl`, CDP
+reports the same Zink/ANGLE renderer, `skiaBackendType=GaneshGL`,
+`rasterization=enabled_force`, `opengl=enabled_on`, `webgl=enabled_readback`,
+and `devicePixelRatio=3` (native-resolution rendering). Limits:
+
+- `gpu_compositing` stays `disabled_software`: Wayland window buffers
+  would need GBM/dmabuf, so Chromium composites through `wl_shm`
+  (software, magenta-tinted). X11 ozone remains the only path with
+  `gpu_compositing=enabled`.
+- Surfaceless EGL only exposes pbuffer configs, so this is an
+  offscreen-GL/raster/WebGL path, not a window-surface path.
+
 Not supported: **GLX**. tawc's Xwayland is GLAMOR/DRI3-free and
 advertises no GLX extension (`glxinfo`: "couldn't find RGB GLX
 visual"), so `glxgears`/GLX-only apps cannot work even with Mesa's

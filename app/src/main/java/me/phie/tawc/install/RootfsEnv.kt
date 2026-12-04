@@ -176,6 +176,11 @@ internal object RootfsEnv {
                 // libhybris's vkCreateXcbSurfaceKHR -> X11NativeWindow ->
                 // TAWC-DRI. Harmless on the Wayland path.
                 put("LIBGL_KOPPER_DRI2", "1")
+                // Wayland-ozone Chromium's GPU process has no wl_display or
+                // GBM device and asks ANGLE for EGL_PLATFORM_GBM_MESA with
+                // a NULL display. Mesa maps that request to surfaceless
+                // (patch 08) so the GPU process can init GL via Zink.
+                put("TAWC_ZINK_SURFACELESS_GBM", "1")
             }
         }
         put("DISPLAY", ":0")

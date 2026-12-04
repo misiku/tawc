@@ -1,0 +1,63 @@
+From: tawc
+Origin: own
+
+EGL: make the surfaceless platform usable without /dev/dri on the
+Zink/Kopper path, and map Chromium's GBM-with-NULL-display request to
+it.
+
+dri2_initialize_surfaceless() only falls back to
+surfaceless_probe_device_sw() when ForceSoftware is set. With
+MESA_LOADER_DRIVER_OVERRIDE=zink (Options.Zink) and no DRM devices the
+hardware probe fails and the fallback is skipped, so eglInitialize
+returns EGL_NOT_INITIALIZED. surfaceless_probe_device_sw() already
+selects the software EGLDevice and driver_name="zink" + Kopper, so
+extend the fallback condition to Options.Zink (mirroring patch 06's
+platform_wayland fallback).
+
+Chromium's Wayland-ozone GPU process has no wl_display/GBM device and
+asks ANGLE for EGL_PLATFORM_GBM_MESA with a NULL native display; Mesa
+then tries to create a gbm device and fails. Under
+TAWC_ZINK_SURFACELESS_GBM=1 (set by the libhybris-zink backend), map
+that exact request to the surfaceless platform. ANGLE gets a working
+EGL display (GPU raster/WebGL via Zink); Wayland compositing remains
+software because there is no dmabuf/GBM for window buffers.
+
+diff --git a/src/egl/drivers/dri2/platform_surfaceless.c b/src/egl/drivers/dri2/platform_surfaceless.c
+index 8fbb9a60ed4..30c1ff6ab2a 100644
+--- a/src/egl/drivers/dri2/platform_surfaceless.c
++++ b/src/egl/drivers/dri2/platform_surfaceless.c
+@@ -389,7 +389,12 @@ dri2_initialize_surfaceless(_EGLDisplay *disp)
+     */
+    driver_loaded = surfaceless_probe_device(disp, disp->Options.ForceSoftware,
+                                             disp->Options.Zink);
+-   if (!driver_loaded && disp->Options.ForceSoftware) {
++   /* tawc-fork: no /dev/dri on tawc-on-Android; the hardware probe only
++    * walks DRM EGLDevices, while surfaceless_probe_device_sw() already
++    * selects the software EGLDevice with driver_name="zink" + Kopper
++    * when Options.Zink is set. Mirror 06's platform_wayland fallback. */
++   if (!driver_loaded &&
++       (disp->Options.ForceSoftware || disp->Options.Zink)) {
+       _eglLog(_EGL_DEBUG, "Falling back to surfaceless swrast without DRM.");
+       driver_loaded = surfaceless_probe_device_sw(disp);
+    }
+diff --git a/src/egl/main/eglapi.c b/src/egl/main/eglapi.c
+index 61afc1efff4..ed3bc3b7927 100644
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -425,6 +425,16 @@ _eglGetPlatformDisplayCommon(EGLenum platform, void *native_display,
+ {
+    _EGLDisplay *disp;
+ 
++   /* tawc: Chromium/ANGLE on Wayland ozone asks for EGL_PLATFORM_GBM_MESA
++    * with a NULL native display when it has no GBM device. There is no
++    * /dev/dri on tawc-on-Android; map that request to the surfaceless
++    * platform, which the zink/kopper no-DRM fallback in
++    * platform_surfaceless.c supports. Gated so only the libhybris-zink
++    * backend (TAWC_ZINK_SURFACELESS_GBM=1) is affected. */
++   if (platform == EGL_PLATFORM_GBM_MESA && native_display == NULL &&
++       getenv("TAWC_ZINK_SURFACELESS_GBM"))
++      platform = EGL_PLATFORM_SURFACELESS_MESA;
++
+    switch (platform) {
+ #ifdef HAVE_X11_PLATFORM
+    case EGL_PLATFORM_X11_EXT:

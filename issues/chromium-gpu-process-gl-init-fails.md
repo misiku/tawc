@@ -78,3 +78,57 @@ Electron defaults to X11 here; `--ozone-platform=wayland` picks Wayland.
 Sandbox: Electron gets `--no-sandbox` from `ELECTRON_DISABLE_SANDBOX=1`
 in the guest env; launcher entries for Chromium-family apps get it
 appended (notes/launcher.md). Shell launches still need it by hand.
+
+## Update 2026-12-04: works with libhybris-zink on X11
+
+On the `libhybris-zink` backend (Mesa/Zink instead of libhybris GLES),
+Chromium 156's GPU process initializes correctly with **X11 ozone +
+ANGLE's OpenGL-over-EGL** backend:
+
+```
+DISPLAY=:0 chromium --no-sandbox --ozone-platform=x11 \
+    --use-gl=angle --use-angle=gl-egl
+```
+
+CDP `SystemInfo.getInfo` reports `glImplementationParts=(gl=egl-angle,
+angle=opengl)`, `glRenderer=ANGLE (Mesa, zink Vulkan 1.3(Adreno 830,
+QUALCOMM_PROPRIETARY), OpenGL ES 3.2 Mesa 25.3.6)` and
+`skiaBackendType=GaneshGL`; `gpu_compositing`, `webgl`, `rasterization`
+and `opengl` feature statuses are all enabled. A WebGL2 context in the
+page reports the same unmasked renderer. The compositor sees the X11
+window presenting AHB (`surfaces_wlegl=1`, `surfaces_shm=0`,
+`last_wlegl_format=1`), i.e. Mesa X11 EGL -> Kopper ->
+`vkCreateXcbSurfaceKHR` -> TAWC-DRI, with no GLX/DRI3.
+
+Wayland ozone still fails in the GPU process with the same
+`ANGLE Display::initialize error 12289: Failed to get system egl
+display` (Mesa's surfaceless EGL platform fails to initialize on this
+no-DRM setup, so ANGLE gets no display). On this backend Chromium
+should be launched with `--ozone-platform=x11`.
+
+## Update 2026-12-04 (2): Wayland ozone gets GPU raster/WebGL
+
+Mesa patch 08 + `TAWC_ZINK_SURFACELESS_GBM=1` (libhybris-zink backend)
+fixes the Wayland-ozone GPU process:
+
+- Mesa's surfaceless platform now falls back to the Zink/Kopper
+  software-EGLDevice path when `MESA_LOADER_DRIVER_OVERRIDE=zink` and
+  there is no DRM device (previously the fallback was gated on
+  `ForceSoftware` only).
+- Chromium's GPU process asks for `EGL_PLATFORM_GBM_MESA` with a NULL
+  native display (it has no `wl_display`/GBM device). Mesa now maps
+  exactly that request to the surfaceless platform under the backend
+  env var; without it, Mesa tried to create a GBM device and failed
+  with `DRI2: failed to create gbm device`.
+
+With `--ozone-platform=wayland --use-gl=angle --use-angle=gl-egl`,
+CDP `SystemInfo.getInfo` now reports
+`glImplementationParts=(gl=egl-angle, angle=opengl)`, the same Zink
+renderer, `skiaBackendType=GaneshGL`, `rasterization=enabled_force`,
+`opengl=enabled_on`, `webgl=enabled_readback`, and
+`devicePixelRatio=3`. A WebGL2 context reports the Zink unmasked
+renderer.
+
+`gpu_compositing` remains `disabled_software`: Wayland browser-window
+buffers need GBM/dmabuf, so Chromium presents via `wl_shm` (software
+compositing). X11 ozone remains the only GPU-compositing path.
