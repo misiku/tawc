@@ -813,6 +813,129 @@ fn test_es2gears_x11_default_platform_renders() {
     assert_compositor_clean();
 }
 
+/// Vulkan XCB/Xlib WSI: the instance must advertise both surface
+/// extensions and both must create a working surface (capabilities
+/// report the X window's geometry). This is the minimal gate for the
+/// unified Vulkan platform plugin.
+#[test]
+#[cfg_attr(
+    tawc_skip_libhybris_on_target,
+    ignore = "xwayland skipped on x86 device"
+)]
+fn test_vulkan_x11_surface_extensions() {
+    tawc_integration::helpers::test_init();
+    let bin = rootfs::ensure_vkx11_test().expect("build vkx11-test");
+    let cmd = format!("DISPLAY=:0 {}", bin);
+    let out = adb::rootfs_run_with(BACKEND, &cmd).expect("run vkx11-test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "vkx11-test failed with {}:\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        out.status
+    );
+    assert!(
+        stdout.contains("xcb=1 xlib=1"),
+        "instance did not advertise both X11 surface extensions:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("vkx11-test: ok"),
+        "vkx11-test did not complete:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+/// Shared end-to-end check for a Vulkan client presenting through
+/// Xwayland via TAWC-DRI (`vkcube --wsi xcb` / `--wsi xlib`).
+///
+/// `require_host_size` gates the post-map resize check: vkcube's xlib
+/// backend clears StructureNotify with its later XSelectInput, so it
+/// never sees the WM's ConfigureNotify and keeps presenting its
+/// creation-size swapchain (the compositor scales it). The xcb backend
+/// selects StructureNotify and follows the host size.
+fn assert_vkcube_x11_wsi(wsi: &str, require_host_size: bool) {
+    let before = compositor::query_state(TIMEOUT)
+        .expect("query compositor state before vkcube");
+    let cmd = format!(
+        "DISPLAY=:0 vkcube --wsi {} --c 3000 > /dev/null 2>&1",
+        wsi
+    );
+    let mut app =
+        RootfsProcess::spawn_with(BACKEND, &cmd).expect("spawn vkcube x11");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let state = loop {
+        let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+        let creates = state
+            .wlegl_create_buffer_total
+            .saturating_sub(before.wlegl_create_buffer_total);
+        let size_ok = !require_host_size
+            || (state.last_wlegl_width == state.output_logical_w as u32
+                && state.last_wlegl_height == state.output_logical_h as u32);
+        if creates >= 20 && state.x11_surfaces_with_host >= 1 && size_ok {
+            break state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "vkcube --wsi {wsi} pipe never got healthy: {creates} AHB imports, \
+             x11_surfaces_with_host={}, last AHB {}x{} vs host logical {}x{}. \
+             before={before:?} state={state:?}",
+            state.x11_surfaces_with_host,
+            state.last_wlegl_width,
+            state.last_wlegl_height,
+            state.output_logical_w,
+            state.output_logical_h,
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+
+    assert!(
+        state.surfaces_wlegl >= 1,
+        "compositor has no wlegl surface for vkcube --wsi {wsi}: {state:?}"
+    );
+    assert!(
+        state.wlegl_import_texture_total > before.wlegl_import_texture_total,
+        "compositor never bound an AHB texture for vkcube --wsi {wsi}: \
+         before={before:?} state={state:?}"
+    );
+
+    // TAWC-DRI frame pacing: the X server commits once per
+    // wl_surface.frame callback, so presents tick at display cadence.
+    let pace_before = compositor::query_state(TIMEOUT).expect("query pacing");
+    std::thread::sleep(Duration::from_secs(1));
+    let pace_after = compositor::query_state(TIMEOUT).expect("query pacing");
+    let rate = pace_after
+        .wlegl_create_buffer_total
+        .saturating_sub(pace_before.wlegl_create_buffer_total) as f64;
+    assert!(
+        (20.0..=200.0).contains(&rate),
+        "vkcube --wsi {wsi} presented {rate:.0} buffers/sec (expected display cadence)"
+    );
+
+    app.stop()
+        .expect("vkcube (X11 WSI) crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+#[test]
+#[cfg_attr(
+    tawc_skip_libhybris_on_target,
+    ignore = "xwayland skipped on x86 device"
+)]
+fn test_vkcube_xcb_renders_via_ahb() {
+    tawc_integration::helpers::test_init();
+    assert_vkcube_x11_wsi("xcb", true);
+}
+
+#[test]
+#[cfg_attr(
+    tawc_skip_libhybris_on_target,
+    ignore = "xwayland skipped on x86 device"
+)]
+fn test_vkcube_xlib_renders_via_ahb() {
+    tawc_integration::helpers::test_init();
+    assert_vkcube_x11_wsi("xlib", false);
+}
+
 /// Pixel-level check that an X11 GL client's rendering actually reaches
 /// the screen. The counter-based tests above stayed green for ~2 months
 /// while every X11 GL window composited solid black (see the TAWC-DRI

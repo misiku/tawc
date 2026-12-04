@@ -78,6 +78,15 @@ pub fn ensure_eglx11_test() -> io::Result<String> {
     memoized(&BIN, || check_rootfs_app("eglx11-test"))
 }
 
+/// `vkx11-test` — Vulkan XCB/Xlib surface-extension probe: enumerates
+/// the instance extensions, creates/destroys both surface kinds and
+/// checks capabilities. Its `resize <title> <w> <h>` mode resizes a
+/// mapped top-level window by WM_NAME.
+pub fn ensure_vkx11_test() -> io::Result<String> {
+    static BIN: OnceLock<io::Result<String>> = OnceLock::new();
+    memoized(&BIN, || check_rootfs_app("vkx11-test"))
+}
+
 /// `egl-second-connection` — EGL client with two `wl_display`s (tawc #29).
 pub fn ensure_egl_second_connection() -> io::Result<String> {
     static BIN: OnceLock<io::Result<String>> = OnceLock::new();
