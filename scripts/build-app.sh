@@ -7,7 +7,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk}"
+if [ -z "${JAVA_HOME:-}" ]; then
+    # Arch: java-21-openjdk; Debian/Ubuntu: java-21-openjdk-amd64.
+    for d in /usr/lib/jvm/java-21-openjdk /usr/lib/jvm/java-21-openjdk-amd64; do
+        [ -d "$d" ] && { JAVA_HOME="$d"; break; }
+    done
+    export JAVA_HOME
+fi
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 
 ABI=auto

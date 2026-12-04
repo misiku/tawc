@@ -1,0 +1,35 @@
+diff --git a/system/window.h b/system/window.h
+index b78fc5d..b00bf7a 100644
+--- a/system/window.h
++++ b/system/window.h
+@@ -557,6 +557,30 @@ struct ANativeWindow
+      */
+     int     (*cancelBuffer)(struct ANativeWindow* window,
+                 struct ANativeWindowBuffer* buffer, int fenceFd);
++
++    /*
++     * TAWC: ColorOS/OxygenOS vendor ANativeWindow extension.
++     *
++     * OnePlus' Android 16 system libvulkan.so (OPD2413) calls five
++     * additional function pointers through the ANativeWindow* at byte
++     * offsets 192..224, immediately after cancelBuffer, when creating a
++     * swapchain (see the swapchain setup path that logs
++     * "native_window_api_connect"). The vendor's ANativeWindow is
++     * sizeof==232; AOSP's is 192, so with a stock layout those offsets
++     * are libhybris's subclass fields and the vendor executes heap data
++     * (vkcube SIGSEGVs right after ack_configure).
++     *
++     * The semantics are undocumented; libhybris installs safe stubs in
++     * BaseNativeWindow. Appending the slots keeps the AOSP prefix
++     * ABI-identical for every other consumer. Names use the observed
++     * dispatch order, not vendor meaning. See notes/xwayland.md /
++     * notes/gpu-strategy.md.
++     */
++    int     (*tawc_vendor_ext0)(struct ANativeWindow* window, int arg); /* +192 */
++    int     (*tawc_vendor_ext1)(struct ANativeWindow* window);          /* +200 */
++    int     (*tawc_vendor_ext2)(struct ANativeWindow* window, int arg); /* +208 */
++    int     (*tawc_vendor_ext3)(struct ANativeWindow* window);          /* +216 */
++    int     (*tawc_vendor_ext4)(struct ANativeWindow* window);          /* +224 */
+ };
+ 
+  /* Backwards compatibility: use ANativeWindow (struct ANativeWindow in C).

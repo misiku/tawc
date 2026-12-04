@@ -10,6 +10,8 @@
 !libhybris-shims/**
 !xwayland-patches/
 !xwayland-patches/**
+!android-headers-patches/
+!android-headers-patches/**
 !mesa-patches/
 !mesa-patches/**
 !gfxstream-patches/

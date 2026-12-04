@@ -22,6 +22,8 @@
 # Keep that doc in sync with this script.
 
 set -euo pipefail
+# readelf's DT_NEEDED output is localized; the verify step greps English.
+export LC_ALL=C
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -72,6 +74,23 @@ done
 # and errors loudly if the existing checkout is at the wrong commit.
 dep_ensure libhybris
 dep_ensure android-headers
+
+# ── android-headers: OEM ANativeWindow extension slots ──
+# ColorOS/OxygenOS 16 (e.g. OnePlus OPD2413) ships a libvulkan.so that
+# calls five extra function pointers at ANativeWindow+192..224 during
+# swapchain setup. AOSP's struct ends at 192, so with stock headers the
+# vendor executes libhybris subclass data as code and Vulkan clients
+# SIGSEGV right after ack_configure. The patch appends the slots;
+# BaseNativeWindow installs safe stubs. Applied idempotently (the pin
+# is unchanged; the checkout intentionally carries a tracked edit).
+ANDROID_HEADERS_PATCH_DIR="$REPO_DIR/deps/android-headers-patches"
+for p in "$ANDROID_HEADERS_PATCH_DIR"/*.patch; do
+    [ -e "$p" ] || continue
+    if git -C "$ANDROID_HEADERS_DIR" apply --reverse --check "$p" 2>/dev/null; then
+        continue
+    fi
+    git -C "$ANDROID_HEADERS_DIR" apply "$p"
+done
 
 # ── Build tree ──
 # We build in-tree (BUILD_DIR == LIBHYBRIS_DIR/hybris) because some
@@ -166,9 +185,21 @@ Cflags: $cflags
 Libs: $libs
 EOF
 }
-write_pc wayland-client "-I$HOST_WAYLAND_INCLUDE" "-L$STUB_DIR -lwayland-client"
-write_pc wayland-server "-I$HOST_WAYLAND_INCLUDE" "-L$STUB_DIR -lwayland-server"
-write_pc wayland-egl    "-I$HOST_WAYLAND_INCLUDE" "-L$STUB_DIR -lwayland-egl"
+# If the host wayland headers live beside host libc headers (normally
+# /usr/include), they must be searched with -idirafter: an -I there would
+# put host stdint.h/bits/wordsize.h ahead of the cross target's and
+# collapse uintptr_t to 32-bit. A wayland-only prefix has no libc
+# headers, so use -I there — -idirafter would lose to a stale
+# wayland-client.h in /usr/include. Never pass both for the same path:
+# GCC keeps the -idirafter entry and then /usr/include wins.
+if [ -f "$HOST_WAYLAND_INCLUDE/stdint.h" ]; then
+    WAYLAND_INCLUDE_FLAGS="-idirafter $HOST_WAYLAND_INCLUDE"
+else
+    WAYLAND_INCLUDE_FLAGS="-I$HOST_WAYLAND_INCLUDE"
+fi
+write_pc wayland-client "$WAYLAND_INCLUDE_FLAGS" "-L$STUB_DIR -lwayland-client"
+write_pc wayland-server "$WAYLAND_INCLUDE_FLAGS" "-L$STUB_DIR -lwayland-server"
+write_pc wayland-egl    "$WAYLAND_INCLUDE_FLAGS" "-L$STUB_DIR -lwayland-egl"
 write_pc vulkan         "-I$HOST_VULKAN_INCLUDE"  "-L$STUB_DIR -lvulkan"
 write_pc x11            "-I$HOST_X11_INCLUDE"     "-L$STUB_DIR -lX11"
 write_pc xcb            "-I$HOST_XCB_INCLUDE"     "-L$STUB_DIR -lxcb"
@@ -213,12 +244,10 @@ export PKG_CONFIG_LIBDIR="$PC_DIR"
 # wayland-server.h unconditionally even when --disable-wayland_server‐
 # side_buffers is set; in the old chroot build the host's wayland-server
 # headers were on the default include path, which masked the issue.
-# Replicate that on the host build, but use -idirafter so the wayland
-# include path is consulted *after* the cross-compiler's own system
-# headers — otherwise the host's x86_64 stdint.h shadows the cross-
-# glibc's, and uintptr_t collapses to 32-bit because the host's
-# bits/wordsize.h gates LP64 on __x86_64__ being defined.
-export CPPFLAGS="-idirafter $HOST_WAYLAND_INCLUDE"
+# Replicate that on the host build. The flag is chosen above: -idirafter
+# for a system include dir (see the stdint.h note), -I for a wayland-only
+# prefix.
+export CPPFLAGS="$WAYLAND_INCLUDE_FLAGS"
 
 # ── autogen.sh (regen configure if needed) ──
 if [ ! -x "$BUILD_DIR/configure" ] || [ "$CLEAN" = "1" ]; then

@@ -5,6 +5,8 @@
 #
 # Usage: scripts/check-elf-alignment.sh [apk]   (default: debug APK)
 set -euo pipefail
+# readelf's output is localized; the awk below matches English fields.
+export LC_ALL=C
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APK="${1:-$ROOT_DIR/app/build/outputs/apk/debug/app-debug.apk}"

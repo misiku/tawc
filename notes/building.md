@@ -52,6 +52,7 @@ and launch as documented in AGENTS.md's Common Commands.
 | X11/xcb headers (libhybris's X11 EGL platform, `eglplatform_x11.so`) | `libx11 libxcb`   | `libx11-dev libx11-xcb-dev libxcb1-dev`              |
 | `patchelf` (libhybris GL shims) | `patchelf`                  | `patchelf`                                           |
 | `file` (libhybris build verify step) | `file`                 | `file`                                               |
+| `gawk` (proot's `loader-info.awk` and `check-elf-alignment.sh` use `strtonum()`) | in `base` | `gawk` (Ubuntu's default `mawk` lacks `strtonum()`) |
 | nginx (dev-time mirror cache, optional) | `nginx`                       | `nginx`                                              |
 | QEMU + KVM with nested virtualization (release builds: the F-Droid rig) | `qemu-system-x86 qemu-img` | `qemu-system-x86 qemu-utils` |
 | `apksigcopier` (release signing check) | `apksigcopier`             | `apksigcopier`                                       |
@@ -62,7 +63,7 @@ in a container with none of it preinstalled:
 
 ```bash
 apt install git openjdk-21-jdk rustup build-essential make pkg-config curl \
-    libarchive-tools file meson ninja-build bison autoconf automake libtool \
+    libarchive-tools file gawk meson ninja-build bison autoconf automake libtool \
     libtool-bin libltdl-dev perl python3 python3-libxml2 xsltproc libexpat1-dev \
     libwayland-dev libwayland-bin libwayland-egl-backend-dev wayland-protocols \
     libvulkan-dev patchelf libx11-dev libx11-xcb-dev libxcb1-dev \
@@ -81,6 +82,27 @@ does not have at all.
 That line covers the `libhybris,cpu` graphics set. The gfxstream and
 libhybris-zink backends additionally need `bindgen` and the Mesa/sysroot
 tooling described below; `proot` builds its own talloc.
+
+The host Wayland headers must be ≥ 1.23 — libhybris's Wayland EGL
+platform uses `wl_proxy_get_display`. Debian trixie and Arch are new
+enough; Ubuntu 24.04 ships 1.22. On such a host, build the pinned
+wayland tree into a prefix and point the libhybris step at it:
+
+```bash
+meson setup build/host-wayland-build deps/xwayland-src/wayland \
+    --prefix="$PWD/build/host-wayland" -Ddocumentation=false -Dtests=false
+ninja -C build/host-wayland-build install
+PKG_CONFIG_PATH="$PWD/build/host-wayland/lib/x86_64-linux-gnu/pkgconfig:$PWD/build/host-wayland/share/pkgconfig" \
+PATH="$PWD/build/host-wayland/bin:$PATH" \
+    scripts/build-libhybris.sh --clean
+scripts/build-app.sh
+```
+
+Set `PKG_CONFIG_PATH` **only for the libhybris step**. It outranks the
+`PKG_CONFIG_LIBDIR` that `scripts/build-mesa-gfxstream.sh` uses to
+isolate its cross build, so exporting it for the whole app build makes
+Mesa link the host-arch `libwayland-client.so`. If that happened, delete
+`deps/mesa/build-<abi>-{gfxstream,mesa-zink}` before retrying.
 
 JDK 26 is **not** supported for running this Gradle build — Gradle 8.12's
 embedded Kotlin stack crashes while parsing Java version `26.0.1`. The repo
@@ -170,13 +192,14 @@ sdk.dir=/home/ai/Android/Sdk
 ```
 
 ```bash
-export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk        # Debian/Ubuntu: java-21-openjdk-amd64
 export ANDROID_HOME=$HOME/Android/Sdk
 export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
 ```
 
-`scripts/build-app.sh` sets `JAVA_HOME` and `ANDROID_HOME` to the defaults
-above when they are unset. `ANDROID_NDK_HOME` is auto-detected by
+`scripts/build-app.sh` sets `JAVA_HOME` (trying both the Arch and
+Debian/Ubuntu JDK paths) and `ANDROID_HOME` to those defaults when they
+are unset. `ANDROID_NDK_HOME` is auto-detected by
 `scripts/build-libxkbcommon.sh`
 (it falls back to `$ANDROID_HOME/ndk/<latest>`). Direct `./gradlew` invocations
 use the repo's Gradle daemon JVM pin and require JDK 21 to be installed.
@@ -363,6 +386,13 @@ The build is in-tree (`builddir == sourcedir`) because some libhybris
 subdirs reference wayland-scanner-generated headers via `-I`s that
 only resolve when builddir == srcdir. `--clean` runs `make distclean`
 on the source tree.
+
+`scripts/build-libhybris.sh` also applies
+`deps/android-headers-patches/*.patch` to the pinned android-headers
+checkout before configure (idempotent; the pin in `deps/deps.list` does
+not change). The one patch so far appends the ColorOS/OxygenOS
+`ANativeWindow` extension slots — see `notes/gpu-strategy.md`
+("ColorOS/OxygenOS vendor ANativeWindow extension").
 
 Bundled into the APK by the Gradle `packLibhybris` task as
 `app/src/main/assets/libhybris/arm64-v8a.tar`. Extracted at
