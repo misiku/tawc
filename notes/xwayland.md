@@ -775,6 +775,24 @@ inside one of those xterms doesn't spawn anything — it lives on the
 xterm's task. xclock-style single-window apps still appear as one
 recents card.
 
+### Initial window size and the first swapchain
+
+`map_window_request` configures every non-override-redirect toplevel to
+its host's logical size, falling back to
+`TawcState::output_logical_size` when the host has not registered yet —
+an X11 window can map before the Activity it spawned has a SurfaceView.
+X clients create their window at an app-chosen size (vkcube: 500x500),
+map it, and create their GL/Vulkan surface immediately; without the
+fallback the first swapchain would be creation-sized and the later
+register-driven configure would flash it to full size (or, for xlib
+clients that stop selecting `StructureNotify`, never arrive at all).
+Vulkan clients also wait for the configure inside
+`X11NativeWindow::waitForConfiguredSize` before the vendor surface is
+created; EGL clients pick the host size up from the
+ConfigureNotify-driven pool resize. The Activity's first registered size
+can still include the system bars, so the plugin treats 120 ms without a
+further configure as settled.
+
 ### The X11Surface ↔ wl_surface association race
 
 xclock's first commit on its wl_surface can land *before* smithay's

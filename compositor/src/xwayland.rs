@@ -77,7 +77,17 @@ fn configure_x11_toplevel_for_host(
         return None;
     }
 
-    let (w, h) = state.host_logical_size(host_id)?;
+    // A window can map before its Activity's SurfaceView registers (the
+    // X11 client creates and maps, then presents). Use the output size as
+    // a provisional host size so the first ConfigureWindow already has the
+    // final geometry; the Register-driven reconfigure that follows is then
+    // size-identical and harmless.
+    let (w, h) = state
+        .host_logical_size(host_id)
+        .or_else(|| {
+            let (w, h) = state.output_logical_size;
+            (w > 0 && h > 0).then_some((w, h))
+        })?;
     let mut geo = surface.geometry();
     geo.loc = (0, 0).into();
     geo.size = if surface.is_transient_for().is_some() {

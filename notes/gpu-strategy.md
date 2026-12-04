@@ -343,12 +343,26 @@ in time; the default `vulkanplatform_wayland.so` is therefore tawc's
   ConfigureNotify, then asks the server), and buffer-pool dimensions
   follow the driver's `perform(SET_BUFFERS_DIMENSIONS)` instead of
   ConfigureNotify, so a live swapchain is never reallocated underneath
-  the driver. vkcube's xlib backend clears `StructureNotify` with its
-  later `XSelectInput`, so it keeps presenting its creation-size
-  swapchain; the compositor scales it.
-- `vkx11-test` covers extension advertisement + surface creation and
-  capabilities; `test_vkcube_xcb_renders_via_ahb` /
-  `...xlib...` cover the present path.
+  the driver.
+- **First surface is host-sized (2026-12-04).** Clients create and map
+  a 500x500 X window and immediately create their swapchain, before the
+  compositor's map-time configure lands. `configure_x11_toplevel_for_host`
+  therefore falls back to `TawcState::output_logical_size` when the
+  assigned host has no logical size yet (a freshly mapped X11 window can
+  precede its Activity's SurfaceView). The plugin then calls
+  `X11NativeWindow::waitForConfiguredSize()` before handing the window
+  to the vendor driver: it waits (default 750 ms, `TAWC_X11_CONFIG_TIMEOUT_MS`)
+  for a TAWC-DRI ConfigureNotify that changes the pre-construction
+  geometry, then holds until the size is quiet for 120 ms — the
+  Activity's first SurfaceView size can include the system bars, with
+  the final size following ~50 ms later. Consequently the first
+  swapchain is already host-sized: no 500x500 flash on xcb, and xlib
+  (whose later `XSelectInput` clears `StructureNotify`, so it would
+  never follow a post-creation ConfigureNotify) is correct too. Windows
+  the WM never resizes pay the timeout once.
+- `vkx11-test` asserts both surfaces are created at the host size;
+  `test_vkcube_xcb_renders_via_ahb` / `...xlib...` cover the present
+  path at host size, and `test_es2gears_x11_*` covers the EGL path.
 
 The plugin links `libxcb`/`libX11`/`libX11-xcb` unconditionally (a
 deliberate choice: simpler than a lazily loaded helper). The distro
@@ -356,10 +370,12 @@ base package sets install them, plus `libwayland-egl`; an existing
 rootfs upgraded across this change needs those packages before the new
 libvulkan plugin can load.
 
-The compositor's X11 association helper (`associate_x11_surface`) now
+The compositor's X11 association helper (`associate_x11_surface`) also
 configures the window to its host's logical size when the wl_surface is
-bound after the map request, closing the map-vs-host-registration race
-that could leave a just-mapped X11 window at its creation size.
+bound after the map request, and `map_window_request` configures it
+immediately (via the output-size fallback), closing the
+map-vs-host-registration race that could leave a just-mapped X11 window
+at its creation size.
 
 ### ColorOS/OxygenOS vendor ANativeWindow extension (2026-12-04)
 
