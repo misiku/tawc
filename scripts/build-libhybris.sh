@@ -387,6 +387,18 @@ if ! "${HOST_TRIPLE}-readelf" -d "$LIB_DIR/libhybris-common.so.1.0.0" \
     exit 1
 fi
 
+# The default Vulkan platform plugin also implements
+# VK_KHR_xcb_surface / VK_KHR_xlib_surface, so it must link the X11
+# runtime libs (the distro base package sets provide them). This catches
+# a build where --enable-x11 silently didn't take effect.
+VK_PLUGIN="$LIB_DIR/libhybris/vulkanplatform_wayland.so"
+for needed in libxcb.so.1 libX11.so.6 libX11-xcb.so.1; do
+    if ! "${HOST_TRIPLE}-readelf" -d "$VK_PLUGIN" | grep -q "NEEDED.*$needed"; then
+        echo "ERROR: $VK_PLUGIN lacks DT_NEEDED $needed (X11 Vulkan WSI not built?)" >&2
+        exit 1
+    fi
+done
+
 # ── GL shims ──
 # Self-contained shim directory that goes alongside libhybris in the
 # install tree. [LibhybrisInstallProvider] copies it into each rootfs

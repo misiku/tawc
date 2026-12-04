@@ -88,6 +88,16 @@ Triple buffering, vsync-style frame throttling, damage forwarding,
 resize, and swap-interval handling all come from upstream libhybris —
 we don't reimplement any of it.
 
+## Vulkan WSI: XCB and Xlib
+
+The default Vulkan platform plugin (`vulkanplatform_wayland.so`) is
+tawc's unified Vulkan platform: it advertises `VK_KHR_wayland_surface`,
+`VK_KHR_xcb_surface`, and `VK_KHR_xlib_surface`, remaps all three to the
+vendor driver's `VK_KHR_android_surface`, and creates XCB/Xlib surfaces
+by handing the driver an `X11NativeWindow` (the same window the EGL X11
+platform uses) so buffers travel via TAWC-DRI to Xwayland. See
+[gpu-strategy.md](gpu-strategy.md) "Vulkan XCB/Xlib WSI".
+
 ## Why GL shims still exist
 
 Without the shims, when an app dlopens `libGL.so` / `libGLESv2.so` by

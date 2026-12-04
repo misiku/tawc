@@ -170,6 +170,14 @@ of the box.
 
   **Wine-game shakedown remains future work** — left for when a
   specific Wine workload becomes interesting.
+- **Vulkan XCB/Xlib clients (2026-12-04).** The default libhybris Vulkan
+  platform now advertises and implements `VK_KHR_xcb_surface` /
+  `VK_KHR_xlib_surface`; X11 Vulkan clients hand AHBs to Xwayland via
+  TAWC-DRI exactly like EGL X11 clients, so the server side is
+  unchanged. `vkcube --wsi xcb` / `--wsi xlib` verified on device; the
+  X11 window's Vulkan mode reports the real geometry as
+  `currentExtent` and leaves pool sizing to the vendor driver. See
+  [gpu-strategy.md](gpu-strategy.md) "Vulkan XCB/Xlib WSI".
 - **X11 EGL platform auto-selection (2026-12-04).** `HYBRIS_EGLPLATFORM=auto`
   (RootfsEnv's new default) resolves to `x11` when the process has
   `libX11.so.6` mapped and no `libwayland-client.so.0`, otherwise

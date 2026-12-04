@@ -321,6 +321,46 @@ function); ours is smaller because the macro generates the assembly.
 **Upstream PRs worth re-evaluating if we push further on vkcube:**
 - PR #604: Mali `currentExtent` fix, `maxImageExtent` raise, opaque alpha support
 
+### Vulkan XCB/Xlib WSI (2026-12-04)
+
+`vkcube --wsi xcb` / `--wsi xlib` used to exit at instance-extension
+enumeration ("failed to find the VK_KHR_xcb_surface …"). vkcube
+dlopens libxcb/libX11 only **after** enumerating and enabling the WSI
+extension, so a per-process auto-selected plugin cannot advertise it
+in time; the default `vulkanplatform_wayland.so` is therefore tawc's
+**unified** Vulkan platform:
+
+- It advertises wayland + xcb + xlib, and at `vkCreateInstance` remaps
+  all three to the vendor's `VK_KHR_android_surface` (deduped — the
+  vendor rejects duplicate names).
+- Wayland surfaces still use `WaylandNativeWindow` → `android_wlegl`.
+- XCB/Xlib surfaces use the shared `X11NativeWindow` (moved out of the
+  EGL plugin to `hybris/platforms/x11/`) → TAWC-DRI → `xwl_tawc` →
+  compositor, exactly the EGL-X11 transport. The vendor driver only
+  ever sees an `ANativeWindow`.
+- The X11 window runs in a Vulkan mode: `currentExtent` reports the
+  real X-window geometry (`queryWindowSize()` drains TAWC-DRI
+  ConfigureNotify, then asks the server), and buffer-pool dimensions
+  follow the driver's `perform(SET_BUFFERS_DIMENSIONS)` instead of
+  ConfigureNotify, so a live swapchain is never reallocated underneath
+  the driver. vkcube's xlib backend clears `StructureNotify` with its
+  later `XSelectInput`, so it keeps presenting its creation-size
+  swapchain; the compositor scales it.
+- `vkx11-test` covers extension advertisement + surface creation and
+  capabilities; `test_vkcube_xcb_renders_via_ahb` /
+  `...xlib...` cover the present path.
+
+The plugin links `libxcb`/`libX11`/`libX11-xcb` unconditionally (a
+deliberate choice: simpler than a lazily loaded helper). The distro
+base package sets install them, plus `libwayland-egl`; an existing
+rootfs upgraded across this change needs those packages before the new
+libvulkan plugin can load.
+
+The compositor's X11 association helper (`associate_x11_surface`) now
+configures the window to its host's logical size when the wl_surface is
+bound after the map request, closing the map-vs-host-registration race
+that could leave a just-mapped X11 window at its creation size.
+
 ### ColorOS/OxygenOS vendor ANativeWindow extension (2026-12-04)
 
 OnePlus' Android 16 system `/system/lib64/libvulkan.so` (OPD2413,

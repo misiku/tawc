@@ -392,7 +392,11 @@ on the source tree.
 checkout before configure (idempotent; the pin in `deps/deps.list` does
 not change). The one patch so far appends the ColorOS/OxygenOS
 `ANativeWindow` extension slots — see `notes/gpu-strategy.md`
-("ColorOS/OxygenOS vendor ANativeWindow extension").
+("ColorOS/OxygenOS vendor ANativeWindow extension"). `--enable-x11`
+also compiles the XCB/Xlib Vulkan WSI into the default Vulkan platform
+plugin, so that plugin DT_NEEDs `libxcb`/`libX11`/`libX11-xcb`; the
+distro base package sets install them at runtime (see
+`notes/installation.md`).
 
 Bundled into the APK by the Gradle `packLibhybris` task as
 `app/src/main/assets/libhybris/arm64-v8a.tar`. Extracted at
