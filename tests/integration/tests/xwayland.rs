@@ -761,6 +761,58 @@ fn test_es2gears_x11_renders_via_ahb() {
     assert_compositor_clean();
 }
 
+/// Regression net for the default EGL platform selection: an X11 EGL
+/// client must render without a per-spawn `HYBRIS_EGLPLATFORM=x11`
+/// override. Before libhybris grew `HYBRIS_EGLPLATFORM=auto` (and
+/// RootfsEnv switched to it), the forced `wayland` platform made
+/// libhybris treat the Xlib Display* as a wl_display* and this spawn
+/// SIGSEGV'd in wl_display_get_registry. The explicit-x11 test above
+/// stays as the control.
+#[test]
+#[cfg_attr(
+    tawc_skip_libhybris_on_target,
+    ignore = "xwayland skipped on x86 device"
+)]
+fn test_es2gears_x11_default_platform_renders() {
+    tawc_integration::helpers::test_init();
+
+    let before = compositor::query_state(TIMEOUT)
+        .expect("query compositor state before es2gears_x11 default platform");
+    let mut app = RootfsProcess::spawn_with(BACKEND, "DISPLAY=:0 es2gears_x11 > /dev/null 2>&1")
+        .expect("spawn es2gears_x11 without HYBRIS_EGLPLATFORM");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+        let create_count = state
+            .wlegl_create_buffer_total
+            .saturating_sub(before.wlegl_create_buffer_total);
+        if create_count >= 100
+            && state.last_wlegl_width == state.output_logical_w as u32
+            && state.last_wlegl_height == state.output_logical_h as u32
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "default-platform es2gears_x11 never got healthy: {create_count} \
+             AHB imports, last AHB {}x{} vs host logical {}x{}. A zero-ish \
+             count usually means the client crashed in EGL init (the Xlib \
+             Display* was treated as a wl_display*) instead of selecting the \
+             x11 platform. before={before:?} state={state:?}",
+            state.last_wlegl_width,
+            state.last_wlegl_height,
+            state.output_logical_w,
+            state.output_logical_h,
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    app.stop()
+        .expect("es2gears_x11 (default platform) crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
 /// Pixel-level check that an X11 GL client's rendering actually reaches
 /// the screen. The counter-based tests above stayed green for ~2 months
 /// while every X11 GL window composited solid black (see the TAWC-DRI
