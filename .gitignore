@@ -18,6 +18,7 @@ app/src/main/assets/libhybris/
 
 # Xwayland asset (built by the buildXwayland Gradle task)
 app/src/main/assets/xwayland/
+app/src/main/assets/ime/
 
 # mesa-gfxstream asset (built by the buildMesaGfxstream Gradle task)
 app/src/main/assets/mesa-gfxstream/

@@ -573,5 +573,11 @@ PACMAN_EOF
      * `libxshmfence`: DT_NEEDED by Mesa-Zink's X11 EGL platform.
      */
     val DEFAULT_BASE_PACKAGES: List<String> =
-        listOf("inetutils", "ttf-dejavu", "wayland", "libxcb", "libx11", "libxshmfence")
+        listOf(
+            "inetutils", "ttf-dejavu", "wayland", "libxcb", "libx11", "libxshmfence",
+            // fcitx5 backs the X11 physical-keyboard IME bridge (DBus input
+            // context, no XIM); candidates are drawn by fcitx itself.
+            // Engines (e.g. fcitx5-chinese-addons) are the user's choice.
+            "fcitx5", "dbus",
+        )
 }

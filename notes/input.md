@@ -358,8 +358,14 @@ variant delegates to `X11Surface`, which issues `XSetInputFocus` +
 Pointer/touch focus stays `WlSurface` (Xwayland's binding already delivers
 `wl_pointer`/`wl_touch`). Touch taps only click in `Full` pointer emulation;
 the default `Hover` moves the pointer without a button, for X11 and Wayland
-alike. The soft keyboard remains Wayland-only: text arrives through
-`text-input-v3`, which Xwayland does not bind, and there is no XIM server.
+alike. X11 text input has two paths (notes/xwayland.md "X11 text input"):
+the Android soft keyboard opens on a long-press (Hover/None) or double-tap
+(Full) on an X11 window and its commits are typed into the focused client
+via XTEST; hardware keys go through a rootfs fcitx5 D-Bus bridge while an
+X11 window has focus, so composition and candidates from whichever fcitx
+engines the user installs work without XIM. In Full emulation the second tap of the double-tap is
+swallowed; a real double click inside an X11 app therefore also opens the
+keyboard.
 
 ## Android Back Button
 

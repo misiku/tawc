@@ -55,6 +55,10 @@ internal object AptCommon {
     val DEFAULT_BASE_PACKAGES: List<String> = listOf(
         "ca-certificates",
         "dbus-x11",
+        // fcitx5 backs the X11 physical-keyboard IME bridge (DBus input
+        // context, no XIM). Engines (e.g. fcitx5-chinese-addons) are the
+        // user's choice and are not installed by default.
+        "fcitx5",
         "fonts-dejavu-core",
         "libwayland-client0",
         "libwayland-egl1",

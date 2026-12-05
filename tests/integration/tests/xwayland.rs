@@ -1324,6 +1324,84 @@ fn test_x11_aux_windows_join_parent_host() {
     assert_compositor_clean();
 }
 
+// ---------------------------------------------------------------------------
+// X11 soft keyboard (Android IME -> XTEST)
+// ---------------------------------------------------------------------------
+
+fn text_center() -> (f32, f32) {
+    let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+    (
+        state.output_logical_w as f32 / 2.0,
+        state.output_logical_h as f32 / 2.0,
+    )
+}
+
+/// Wait for the IME's input connection and commit `text` through it. A
+/// successful commit proves the X11 session opened the keyboard: without an
+/// active `TawcInputConnection` the broker action fails.
+fn commit_text(app: &DebugApp, text: &str) {
+    adb::wait_for_active_input_connection(TIMEOUT)
+        .expect("TawcInputConnection never became active for the X11 session");
+    assert_broker_ok(
+        adb::ic_commit_text(text).expect("ic-commit-text"),
+        "ic-commit-text",
+    );
+    app.wait_for(&format!("X11_TEXT:{text}"), TIMEOUT)
+        .unwrap_or_else(|e| panic!("X11 client did not receive {text:?}: {e}"));
+}
+
+#[test]
+fn test_x11_soft_keyboard_long_press_commits() {
+    tawc_integration::helpers::test_init();
+    assert_broker_ok(
+        adb::set_pointer_emulation("hover").expect("set pointer emulation"),
+        "set-pointer-emulation",
+    );
+    let (app, _host) = start_x11_app("text");
+    app.wait_for("X11_XIM:", TIMEOUT)
+        .expect("x11-debug-app text never reported its XIM state");
+
+    let (x, y) = text_center();
+    assert_broker_ok(
+        adb::inject_touch_long_press_logical(x, y).expect("inject-touch long-press"),
+        "inject-touch",
+    );
+    commit_text(&app, "ta");
+
+    let mut app = app;
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+#[test]
+fn test_x11_soft_keyboard_double_tap_full_mode() {
+    tawc_integration::helpers::test_init();
+    assert_broker_ok(
+        adb::set_pointer_emulation("full").expect("set pointer emulation"),
+        "set-pointer-emulation",
+    );
+    let (app, _host) = start_x11_app("text");
+    app.wait_for("X11_XIM:", TIMEOUT)
+        .expect("x11-debug-app text never reported its XIM state");
+
+    let (x, y) = text_center();
+    assert_broker_ok(
+        adb::inject_touch_double_tap_logical(x, y).expect("inject-touch double-tap"),
+        "inject-touch",
+    );
+    commit_text(&app, "tb");
+
+    let mut app = app;
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_broker_ok(
+        adb::set_pointer_emulation("hover").expect("restore pointer emulation"),
+        "set-pointer-emulation",
+    );
+    assert_compositor_clean();
+}
+
 /// Touch taps reach X11 clients when pointer emulation is Full (the default
 /// Hover deliberately moves without clicking).
 #[test]

@@ -64,6 +64,15 @@ pub enum Gesture {
     Ignored,
 }
 
+/// A long-press that may open the X11 soft keyboard (Hover/None modes).
+pub struct ImePress {
+    pub slot: i32,
+    pub host: ActivityId,
+    /// Down point, screen (host logical) coordinates.
+    pub down: Point<f64, Logical>,
+    pub timer: Option<RegistrationToken>,
+}
+
 /// The one live `Full` gesture.
 pub struct FullGesture {
     pub slot: i32,
@@ -85,6 +94,11 @@ pub struct State {
     hosts: HashMap<ActivityId, Mode>,
     pub gestures: HashMap<i32, Gesture>,
     pub full: Option<FullGesture>,
+    /// Pending long-press IME trigger (Hover/None modes).
+    pub ime_press: Option<ImePress>,
+    /// Last completed tap on an X11 window, for the Full-mode double-tap
+    /// IME gesture: `(when, down point, host)`.
+    pub ime_last_tap: Option<(std::time::Instant, Point<f64, Logical>, ActivityId)>,
     /// Mode the last touch on a window resolved to, and how many there
     /// were, for `query-state`.
     pub last_touch: Option<Mode>,
@@ -99,6 +113,8 @@ impl State {
             hosts: HashMap::new(),
             gestures: HashMap::new(),
             full: None,
+            ime_press: None,
+            ime_last_tap: None,
             last_touch: None,
             touch_downs: 0,
         }

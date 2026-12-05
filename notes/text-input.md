@@ -352,6 +352,38 @@ Hints add flags on TEXT-class fields: `auto_capitalization` → `FLAG_CAP_SENTEN
 
 Every bind (`restartInput`, or a compositor window gaining focus) returns an `InputBindResult` carrying a fresh dup of the process's IME session channel. `InputMethodManager.updateInputChannelLocked` (Android 14 and 15) sees the same token as `mCurChannel` and returns without disposing the dup, so it lives until GC runs `InputChannel`'s cleaner. The app's Java heap is quiet, so a dozen or so can pile up on one `SOCK_SEQPACKET` inode. They are not leaked: forcing a GC (`kill -10 <pid>` as root) drops them back to 1 (checked on OnePlus 9, 2026-10-08). The app can't dispose them without hidden APIs, so they're left alone. Leak checks count each socket once for this reason (`helpers::app_fd_targets`).
 
+## X11 physical keyboard (fcitx D-Bus bridge)
+
+`compositor/src/x11_ime.rs` forwards hardware keys to a rootfs helper that
+holds an fcitx5 D-Bus input context; handled keys never reach X11, commits
+come back as text and are typed with XTEST. See notes/xwayland.md "X11 text
+input" for the architecture and `ime-bridge/tawc-ime-bridge.c` for the
+wire protocol.
+
+## X11 editing session
+
+X11 windows have no text-input protocol. Instead `TextInputState` tracks an
+`x11_session: Option<ActivityId>` opened by a touch gesture (long-press in
+Hover/None pointer emulation, double-tap in Full; see notes/xwayland.md
+"X11 text input"). While it is open, `sync_keyboard_target` treats it as an
+enabled text target: it shows the IME, pushes a generic
+`TYPE_CLASS_TEXT | NO_SUGGESTIONS` EditorInfo, and notifies Android
+(`NativeBridge.onX11ImeActive`) so the SurfaceView lets hardware keys reach
+the IME instead of forwarding them to X11. Routed events:
+
+- `CommitString{text, delete_before, delete_after}` → Backspaces, Deletes,
+  then `text` typed through XTEST (`compositor/src/x11_text.rs`).
+- `SetPreeditString`/`FinishComposingText` → ignored (Gboard shows its own
+  composition; there is no in-app preedit).
+- `KeyPress`/`KeyState` → unchanged real `wl_keyboard` events, which reach
+  the X11 window's keyboard focus.
+
+`TawcInputConnection` is reused unchanged; with no surrounding-text mirror
+its commit deltas are zero, and `deleteSurroundingText` already becomes
+Backspace/Delete key presses. `updateEditableText` is never pushed for the
+X11 session. The session closes when focus leaves that X11 window/host or
+Xwayland stops (there is no IME-dismissed signal; re-triggering re-shows).
+
 ## Open Questions
 
 1. **Batch editing**: Android groups IME operations between `beginBatchEdit()` / `endBatchEdit()`. Currently each operation gets its own `done` event. Batching into a single `done` would be more correct but functionally the current approach works for simple cases.

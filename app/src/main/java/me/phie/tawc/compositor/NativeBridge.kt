@@ -378,6 +378,32 @@ object NativeBridge {
 
     // --- Reverse JNI: Compositor → Android (called from compositor thread) ---
 
+    /**
+     * True while an X11 soft-keyboard session is open (set from native).
+     * The SurfaceView then lets hardware keys reach the Android IME
+     * instead of forwarding them to X11 as wl_keyboard events.
+     */
+    @Volatile
+    var x11ImeActive: Boolean = false
+        private set
+
+    @JvmStatic
+    fun onX11ImeActive(active: Boolean) {
+        x11ImeActive = active
+    }
+
+    /**
+     * Called from native when a hardware key arrives for an X11 window:
+     * bring up fcitx5 + the bridge if they are not running yet.
+     */
+    @JvmStatic
+    fun startX11Ime() {
+        val ctx = appContext ?: return
+        Thread({
+            me.phie.tawc.session.X11Ime.ensureRunning(ctx)
+        }, "tawc-x11-ime").start()
+    }
+
     /** Called from native when a Wayland client enables text input. */
     @JvmStatic
     fun onShowKeyboard(activityId: String) {

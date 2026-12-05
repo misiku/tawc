@@ -184,6 +184,10 @@ internal object RootfsEnv {
             }
         }
         put("DISPLAY", ":0")
+        // UTF-8 text handling in the guest. C.UTF-8 is glibc-builtin, so
+        // no locale-gen is needed. X11 text input itself goes through the
+        // Android IME (see notes/xwayland.md "X11 text input"), not XIM.
+        put("LC_CTYPE", "C.UTF-8")
         // SDL2 prefers X11 when DISPLAY is set, but our Xwayland is
         // GLAMOR-disabled — SDL apps that probe X11 die on createWindow.
         // Force Wayland-first.

@@ -157,6 +157,7 @@ class CompositorService : Service() {
     }
 
     private fun compositorStopped() {
+        me.phie.tawc.session.X11Ime.stop()
         mouseWatcher?.stop()
         mouseWatcher = null
         windowRegistry.clear()

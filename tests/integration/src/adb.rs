@@ -668,6 +668,22 @@ pub fn inject_touch_logical(x: f32, y: f32) -> io::Result<Output> {
     inject_touch_inner(&[("kind", "tap-logical"), ("x", &x), ("y", &y)])
 }
 
+/// Long-press at Wayland logical `(x, y)` on the focused SurfaceView
+/// (the X11 soft-keyboard trigger in Hover/None pointer emulation).
+pub fn inject_touch_long_press_logical(x: f32, y: f32) -> io::Result<Output> {
+    let x = format!("{x:.2}");
+    let y = format!("{y:.2}");
+    inject_touch_inner(&[("kind", "long-press-logical"), ("x", &x), ("y", &y)])
+}
+
+/// Double-tap at Wayland logical `(x, y)` (the Full-mode X11
+/// soft-keyboard trigger, where long-press is right-click).
+pub fn inject_touch_double_tap_logical(x: f32, y: f32) -> io::Result<Output> {
+    let x = format!("{x:.2}");
+    let y = format!("{y:.2}");
+    inject_touch_inner(&[("kind", "double-tap-logical"), ("x", &x), ("y", &y)])
+}
+
 /// Inject a one-finger drag from `from` to `to`, Wayland logical
 /// coordinates, through the focused compositor SurfaceView.
 pub fn inject_drag_logical(from: (f32, f32), to: (f32, f32)) -> io::Result<Output> {

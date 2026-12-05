@@ -9,8 +9,10 @@
 
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <X11/Xlocale.h>
 #include <X11/Xutil.h>
 #include <errno.h>
+#include <locale.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -685,6 +687,150 @@ static int cmd_aux(struct x11_app *app, int argc, char **argv)
     return 0;
 }
 
+/* Encode a keysym as UTF-8 when it denotes a character: Unicode keysyms
+ * (0x01000000+cp) or Latin-1. Named keys return 0. */
+static int keysym_to_utf8(KeySym ks, char *out, size_t size)
+{
+    unsigned cp;
+    if (ks >= 0x01000000)
+        cp = (unsigned)(ks & 0x00ffffffu);
+    else if (ks >= 0x20 && ks < 0x100)
+        cp = (unsigned)ks;
+    else
+        return 0;
+    char buf[4];
+    int n;
+    if (cp < 0x80) {
+        buf[0] = (char)cp;
+        n = 1;
+    } else if (cp < 0x800) {
+        buf[0] = (char)(0xc0 | (cp >> 6));
+        buf[1] = (char)(0x80 | (cp & 0x3f));
+        n = 2;
+    } else if (cp < 0x10000) {
+        buf[0] = (char)(0xe0 | (cp >> 12));
+        buf[1] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        buf[2] = (char)(0x80 | (cp & 0x3f));
+        n = 3;
+    } else {
+        buf[0] = (char)(0xf0 | (cp >> 18));
+        buf[1] = (char)(0x80 | ((cp >> 12) & 0x3f));
+        buf[2] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        buf[3] = (char)(0x80 | (cp & 0x3f));
+        n = 4;
+    }
+    if ((size_t)n > size)
+        return 0;
+    memcpy(out, buf, (size_t)n);
+    return n;
+}
+
+/* XIM text client: opens the X input method named by XMODIFIERS, filters
+ * key events through it, and reports committed text (Xutf8LookupString). */
+static int cmd_text(struct x11_app *app, int argc, char **argv)
+{
+    (void)argv;
+    if (argc != 0)
+        fatal("text takes no arguments");
+
+    Display *dpy = app->dpy;
+    setlocale(LC_CTYPE, "");
+    int locale_ok = XSupportsLocale();
+    if (!locale_ok)
+        input_emit("X11_XIM", "unsupported-locale");
+    XSetLocaleModifiers("");
+    // No XIM server is expected under TAWC (text input goes through the
+    // Android IME); report the attempt so tests can see the fallback path.
+    XIM im = XOpenIM(dpy, NULL, NULL, NULL);
+    input_emit("X11_XIM", im ? "open" : "no-server");
+    XIC ic = NULL;
+    if (im) {
+        ic = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+                       XNClientWindow, app->win, XNFocusWindow, app->win, NULL);
+        if (!ic)
+            input_emit("X11_XIM", "no-ic");
+    }
+    if (ic)
+        XSetICFocus(ic);
+
+    XSelectInput(dpy, app->win, KeyPressMask | KeyReleaseMask | FocusChangeMask);
+    XFlush(dpy);
+
+    while (running) {
+        XEvent ev;
+        if (!wait_x_event(dpy, &ev, 250))
+            continue;
+        // XTEST text injection remaps a scratch keycode per character;
+        // Xlib only re-reads the keymap when the client refreshes it.
+        if (ev.type == MappingNotify) {
+            XRefreshKeyboardMapping(&ev.xmapping);
+            continue;
+        }
+        // XIM delivers its protocol messages as ClientMessage events; they
+        // must go through XFilterEvent too, or the IM state machine stalls
+        // after the first forwarded key.
+        if (ic && XFilterEvent(&ev, app->win)) {
+            if (ev.type == KeyPress) {
+                char buf[64];
+                snprintf(buf, sizeof(buf), "keycode=%u", ev.xkey.keycode);
+                input_emit("X11_FILTERED", buf);
+            }
+            continue;
+        }
+        if (ev.type == KeyPress || ev.type == KeyRelease) {
+            char text[512] = {0};
+            int n = 0;
+            KeySym ks = NoSymbol;
+            Status status = 0;
+            if (ic && ev.type == KeyPress) {
+                n = Xutf8LookupString(ic, &ev.xkey, text, sizeof(text) - 1,
+                                      &ks, &status);
+                if (n < 0)
+                    n = 0;
+                text[n] = 0;
+                char fbuf[48];
+                snprintf(fbuf, sizeof(fbuf), "status=%d,n=%d", (int)status, n);
+                input_emit("X11_FILTER", fbuf);
+            }
+            // Without an XIM input context there is still a usable path:
+            // XTEST-injected text arrives as Unicode keysyms, which we
+            // decode directly. Keeps the soft-keyboard tests independent
+            // of a running XIM server.
+            if (n <= 0 && ev.type == KeyPress) {
+                ks = XLookupKeysym(&ev.xkey, 0);
+                n = keysym_to_utf8(ks, text, sizeof(text) - 1);
+                text[n] = 0;
+            }
+            if (n > 0) {
+                input_emit("X11_TEXT", text);
+            } else if (ev.type == KeyPress) {
+                char buf[160];
+                const char *name =
+                    XKeysymToString(XLookupKeysym(&ev.xkey, 0));
+                snprintf(buf, sizeof(buf), "keysym=%s,state=%s",
+                         name ? name : "?",
+                         ev.type == KeyPress ? "press" : "release");
+                input_emit("X11_KEY", buf);
+            }
+        } else if (ev.type == FocusIn || ev.type == FocusOut) {
+            // XIM focus follows the X focus; an IC that was focused before
+            // the window is otherwise stays "inactive" in the IM.
+            if (ic) {
+                if (ev.type == FocusIn)
+                    XSetICFocus(ic);
+                else
+                    XUnsetICFocus(ic);
+            }
+            emit_focus_state(app);
+        }
+    }
+    if (ic)
+        XDestroyIC(ic);
+    if (im)
+        XCloseIM(im);
+    return 0;
+}
+
 static char *join_args(int argc, char **argv)
 {
     size_t len = 0;
@@ -705,7 +851,7 @@ static char *join_args(int argc, char **argv)
 int main(int argc, char **argv)
 {
     if (argc < 2)
-        fatal("usage: %s paste-loop|copy <text>|window|dpi|input|aux", argv[0]);
+        fatal("usage: %s paste-loop|copy <text>|window|dpi|input|aux|text", argv[0]);
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -717,6 +863,7 @@ int main(int argc, char **argv)
         { "dpi", "dpi", cmd_dpi },
         { "input", "input", cmd_input },
         { "aux", "aux", cmd_aux },
+        { "text", "text", cmd_text },
     };
     const struct command *cmd = NULL;
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {

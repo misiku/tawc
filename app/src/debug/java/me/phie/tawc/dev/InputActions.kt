@@ -435,7 +435,12 @@ internal object InputActions {
     private object InjectTouchAction : BrokerAction {
         override fun run(args: Map<String, String>, ctx: ActionContext): Int {
             val kind = args["kind"] ?: return ctx.fail("inject-touch: --arg kind=tap|press|release|tap-logical|tap-outside-popup|tap-menu-a|tap-menu-b|drag|drag-logical|multitouch required")
-            if (kind !in setOf("tap", "press", "release", "tap-logical", "tap-outside-popup", "tap-menu-a", "tap-menu-b", "drag", "drag-logical", "multitouch")) {
+            if (kind !in setOf(
+                    "tap", "press", "release", "tap-logical", "long-press-logical",
+                    "double-tap-logical", "tap-outside-popup", "tap-menu-a", "tap-menu-b",
+                    "drag", "drag-logical", "multitouch",
+                )
+            ) {
                 return ctx.fail("inject-touch: unknown kind '$kind'")
             }
             val coords = listOf("x", "y", "x2", "y2").map { args[it] to args[it]?.toFloatOrNull() }

@@ -206,6 +206,17 @@ pub struct TextInputState {
     /// `onContentTypeChanged`. Used to dedupe — `restartInput` tears the
     /// IME's IC down and rebuilds it, so we only call it on real changes.
     last_pushed_input_type: Option<(ActivityId, i32, i32)>,
+    /// Activity whose X11 window has an open soft-keyboard session. X11
+    /// has no text-input protocol, so the session is opened explicitly by
+    /// the touch gesture (long-press / double-tap) and closed when focus
+    /// leaves that window. Commits are typed through XTEST.
+    x11_session: Option<ActivityId>,
+    /// Whether `focused_surface` belongs to an X11 (Xwayland) window.
+    focused_is_x11: bool,
+    /// Host of the current keyboard focus as last reported by
+    /// `update_focus`; re-syncing needs it when the session opens/closes
+    /// without a focus change.
+    focused_activity: Option<ActivityId>,
 }
 
 impl TextInputState {
@@ -216,6 +227,9 @@ impl TextInputState {
             focused_surface: None,
             keyboard_target: None,
             last_pushed_input_type: None,
+            x11_session: None,
+            focused_is_x11: false,
+            focused_activity: None,
         }
     }
 
@@ -231,10 +245,10 @@ impl TextInputState {
         self.instances.push(ti);
     }
 
-    pub fn remove_instance(&mut self, id: &ObjectId, focused_activity_id: Option<&ActivityId>) {
+    pub fn remove_instance(&mut self, id: &ObjectId, _focused_activity_id: Option<&ActivityId>) {
         self.instances.retain(|ti| ti.id() != *id);
         self.instance_state.remove(id);
-        self.sync_keyboard_target(focused_activity_id);
+        self.sync_keyboard_target();
     }
 
     // --- Client request handlers (called from protocol dispatch) ---
@@ -411,7 +425,7 @@ impl TextInputState {
         }
 
         // Update keyboard visibility based on whether any instance is enabled.
-        self.sync_keyboard_target(focused_activity_id);
+        self.sync_keyboard_target();
     }
 
     /// Compute the Android EditorInfo for whichever instance is focused
@@ -459,14 +473,22 @@ impl TextInputState {
         })
     }
 
-    /// Show/hide Android keyboard to match the focused enabled text input.
-    /// The target Activity is part of the state so focus changes between
-    /// Android tasks retarget the IME even when text-input remains enabled.
-    fn sync_keyboard_target(&mut self, focused_activity_id: Option<&ActivityId>) {
+    /// Show/hide Android keyboard to match the focused enabled text input
+    /// or the open X11 soft-keyboard session. The target Activity is part
+    /// of the state so focus changes between Android tasks retarget the IME
+    /// even when text-input remains enabled.
+    fn sync_keyboard_target(&mut self) {
         let desired = if self.focused_instance_enabled() {
-            focused_activity_id.cloned()
+            self.focused_activity.clone()
         } else {
-            None
+            match (&self.x11_session, &self.focused_activity) {
+                (Some(session), Some(activity))
+                    if self.focused_is_x11 && session == activity =>
+                {
+                    Some(session.clone())
+                }
+                _ => None,
+            }
         };
         if self.keyboard_target == desired {
             return;
@@ -529,9 +551,28 @@ impl TextInputState {
         }
     }
 
-    pub fn update_focus(&mut self, new_focus: Option<&WlSurface>, focused_activity_id: Option<&ActivityId>) {
+    pub fn update_focus(
+        &mut self,
+        new_focus: Option<&WlSurface>,
+        focused_activity_id: Option<&ActivityId>,
+        x11_focused: bool,
+    ) {
+        self.focused_activity = focused_activity_id.cloned();
+        self.focused_is_x11 = x11_focused;
+        // A soft-keyboard session belongs to one X11 window on one host;
+        // anything else ends it (the sync below hides the keyboard).
+        if !x11_focused
+            || self
+                .x11_session
+                .as_ref()
+                .is_some_and(|session| Some(session) != focused_activity_id)
+        {
+            if self.x11_session.take().is_some() {
+                crate::x11_ime_active_from_native(false);
+            }
+        }
         if self.focused_surface.as_ref() == new_focus {
-            self.sync_keyboard_target(focused_activity_id);
+            self.sync_keyboard_target();
             return;
         }
         if let Some(old) = self.focused_surface.clone() {
@@ -540,7 +581,50 @@ impl TextInputState {
         if let Some(new) = new_focus {
             self.enter(new);
         }
-        self.sync_keyboard_target(focused_activity_id);
+        self.sync_keyboard_target();
+    }
+
+    // --- X11 soft-keyboard session ---
+
+    /// Open the soft-keyboard session for `activity_id`'s focused X11
+    /// window and show the IME. Re-triggering while open re-shows it.
+    pub fn open_x11_session(&mut self, activity_id: ActivityId) {
+        let already_shown = self.keyboard_target.as_ref() == Some(&activity_id);
+        self.x11_session = Some(activity_id.clone());
+        self.focused_is_x11 = true;
+        self.focused_activity = Some(activity_id.clone());
+        crate::x11_ime_active_from_native(true);
+        self.push_x11_input_type(&activity_id);
+        if already_shown {
+            show_keyboard(&activity_id);
+        } else {
+            self.sync_keyboard_target();
+        }
+    }
+
+    /// End the X11 soft-keyboard session (no-op when none is open).
+    pub fn close_x11_session(&mut self) {
+        if self.x11_session.take().is_some() {
+            crate::x11_ime_active_from_native(false);
+            self.sync_keyboard_target();
+        }
+    }
+
+    pub fn x11_session_active(&self) -> bool {
+        self.x11_session.is_some()
+    }
+
+    fn push_x11_input_type(&mut self, activity_id: &ActivityId) {
+        let next = (
+            activity_id.clone(),
+            android_input_type::TYPE_CLASS_TEXT
+                | android_input_type::TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+            0,
+        );
+        if self.last_pushed_input_type.as_ref() != Some(&next) {
+            push_input_type_to_android(activity_id, next.1, next.2);
+            self.last_pushed_input_type = Some(next);
+        }
     }
 
     // --- Android IME event handling ---
@@ -653,7 +737,7 @@ impl TextInputState {
     }
 
     /// Clean up instances for dead resources.
-    pub fn cleanup(&mut self, focused_activity_id: Option<&ActivityId>) {
+    pub fn cleanup(&mut self, _focused_activity_id: Option<&ActivityId>) {
         let dead_ids: Vec<_> = self.instances.iter()
             .filter(|ti| !ti.is_alive())
             .map(|ti| ti.id())
@@ -665,7 +749,7 @@ impl TextInputState {
             self.instance_state.remove(id);
         }
         self.instances.retain(|ti| ti.is_alive());
-        self.sync_keyboard_target(focused_activity_id);
+        self.sync_keyboard_target();
     }
 }
 

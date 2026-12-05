@@ -511,6 +511,13 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
          *  commits as text), leaving keys stuck down in the client. Keys
          *  the IME itself sends skip this stage and land in [onKeyDown]. */
         override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
+            // With an X11 soft-keyboard session open the IME owns hardware
+            // keys: Gboard composes pinyin/words and commits them through
+            // the InputConnection, and commits are typed into X11 via
+            // XTEST. Forwarding here would bypass the IME and send raw keys.
+            if (NativeBridge.x11ImeActive) {
+                return super.dispatchKeyEventPreIme(event)
+            }
             if (dispatchHardwareKeyToCompositor(event)) {
                 return true
             }
@@ -850,6 +857,30 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
                     return "tap-logical requires x and y"
                 }
                 val p = logicalPoint()
+                send(MotionEvent.ACTION_DOWN, 0, intArrayOf(0), arrayOf(p))
+                send(MotionEvent.ACTION_UP, 0, intArrayOf(0), arrayOf(p))
+            }
+            // Hold past the compositor's 500 ms X11 IME long-press, then
+            // lift. The main thread sleeps here so the compositor's timer
+            // fires between DOWN and UP (touch dispatch itself is done).
+            "long-press-logical" -> {
+                if (logicalX == null || logicalY == null) {
+                    return "long-press-logical requires x and y"
+                }
+                val p = logicalPoint()
+                send(MotionEvent.ACTION_DOWN, 0, intArrayOf(0), arrayOf(p))
+                Thread.sleep(800)
+                send(MotionEvent.ACTION_UP, 0, intArrayOf(0), arrayOf(p))
+            }
+            // Two taps in quick succession at the same point: the Full-mode
+            // double-tap that opens the X11 soft keyboard.
+            "double-tap-logical" -> {
+                if (logicalX == null || logicalY == null) {
+                    return "double-tap-logical requires x and y"
+                }
+                val p = logicalPoint()
+                send(MotionEvent.ACTION_DOWN, 0, intArrayOf(0), arrayOf(p))
+                send(MotionEvent.ACTION_UP, 0, intArrayOf(0), arrayOf(p))
                 send(MotionEvent.ACTION_DOWN, 0, intArrayOf(0), arrayOf(p))
                 send(MotionEvent.ACTION_UP, 0, intArrayOf(0), arrayOf(p))
             }

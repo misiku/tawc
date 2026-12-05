@@ -44,6 +44,8 @@ mod icon_cache;
 mod launcher;
 mod text_input;
 mod vsync;
+mod x11_ime;
+mod x11_text;
 mod xwayland;
 
 use compositor::TawcState;
@@ -1310,6 +1312,30 @@ pub fn launch_shown_from_native(launch_id: &str) {
 /// (xdg-activation).
 pub fn activate_activity_from_native(activity_id: &str) {
     call_native_bridge_string("activateActivity", activity_id);
+}
+
+/// Reverse-JNI: start the rootfs fcitx bridge (hardware key on an X11
+/// window, lazily on first use).
+pub fn start_x11_ime_from_native() {
+    with_native_bridge("startX11Ime", |env, class| {
+        env.call_static_method(class, "startX11Ime", "()V", &[])?;
+        Ok(())
+    });
+}
+
+/// Reverse-JNI: the X11 soft-keyboard session opened/closed. While it is
+/// open the Activity lets hardware keys reach the Android IME instead of
+/// forwarding them to X11.
+pub fn x11_ime_active_from_native(active: bool) {
+    with_native_bridge("onX11ImeActive", |env, class| {
+        env.call_static_method(
+            class,
+            "onX11ImeActive",
+            "(Z)V",
+            &[jni::objects::JValue::Bool(active as jni::sys::jboolean)],
+        )?;
+        Ok(())
+    });
 }
 
 /// Call a static `(String)V` method on NativeBridge.

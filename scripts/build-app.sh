@@ -87,6 +87,20 @@ if [ "$QUIET" -eq 1 ]; then
     GRADLE_ARGS+=(--quiet)
 fi
 
+# The X11 physical-keyboard IME bridge is a glibc asset per ABI. A sysroot
+# without dbus-1 (see scripts/build-host-sysroot.sh) skips it; X11 hardware
+# keys then fall back to the plain wl_keyboard path.
+for abi in ${TAWC_ABIS//,/ }; do
+    case "$abi" in
+        arm64-v8a) ime_abi=aarch64 ;;
+        x86_64)    ime_abi=x86_64 ;;
+        *) continue ;;
+    esac
+    if ! TAWC_IME_ABI="$ime_abi" "$SCRIPT_DIR/build-ime-bridge.sh"; then
+        echo "warning: IME bridge asset for $abi not built" >&2
+    fi
+done
+
 echo "=== Building APK ($TAWC_PACKAGE, $TAWC_ABIS, xwayland=$XWAYLAND, graphics=${GRAPHICS:-default}) ==="
 ( cd "$ROOT_DIR" && ./gradlew "${GRADLE_ARGS[@]}" )
 "$SCRIPT_DIR/check-elf-alignment.sh" "$ROOT_DIR/app/build/outputs/apk/debug/app-debug.apk"

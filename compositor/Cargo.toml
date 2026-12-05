@@ -22,6 +22,10 @@ log = "0.4"
 android_logger = "0.14"
 rustix = { version = "0.38", features = ["net"] }
 libc = "0.2"
+# X11 protocol client for XTEST text injection into Xwayland (x11_text.rs).
+# Already a transitive dependency of smithay's xwayland support; enabling
+# `xtest` only turns on that extension module, no new crates.
+x11rb = { version = "0.13", default-features = false, features = ["xtest"] }
 wayland-scanner = "0.31"
 wayland-server = "0.31"
 wayland-protocols = { version = "0.32", features = ["server"] }

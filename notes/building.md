@@ -851,7 +851,17 @@ normalized. Hard-wrapped prose is reflowed into single paragraphs so
 Android can rewrap it to the screen; blocks that don't look like prose
 stay verbatim and render monospace.
 
-### App icon (checked-in generated assets)
+### X11 IME bridge asset
+
+`scripts/build-ime-bridge.sh` cross-compiles `ime-bridge/tawc-ime-bridge.c`
+into `app/src/main/assets/ime/<abi>/tawc-ime-bridge` (gitignored). It links
+libdbus-1, so the Arch glibc sysroot must include the `dbus` package; the
+package profiles in `scripts/build-host-sysroot.sh` list it. `build-app.sh`
+runs the script per target ABI and warns (rather than fails) when the
+sysroot has no dbus-1. The helper is copied into each rootfs at
+`/usr/local/bin/tawc-ime-bridge` on demand by `session/X11Ime.kt`.
+
+## App icon (checked-in generated assets)
 
 **`app/icon.svg` is the source of truth.** Every other form of the mark is
 generated from it by `scripts/gen-icon.sh`:

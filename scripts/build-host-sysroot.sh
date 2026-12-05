@@ -99,10 +99,10 @@ arch_packages_for_profile() {
         prod)
             # libx11/libxcb/libxshmfence back the Mesa X11 EGL platform
             # (Kopper). Don't rely on the Mesa/glvnd closure pulling them.
-            echo "glibc linux-api-headers wayland wayland-protocols libdrm systemd-libs libffi gcc-libs vulkan-icd-loader libxkbcommon libglvnd libdisplay-info libx11 libxcb libxshmfence"
+            echo "glibc linux-api-headers wayland wayland-protocols libdrm systemd-libs libffi gcc-libs vulkan-icd-loader libxkbcommon libglvnd libdisplay-info libx11 libxcb libxshmfence dbus"
             ;;
         test|full)
-            local pkgs="glibc linux-api-headers wayland wayland-protocols libdrm systemd-libs libffi gcc-libs vulkan-icd-loader libxkbcommon libglvnd libdisplay-info cairo libx11 libxcb mesa"
+            local pkgs="glibc linux-api-headers wayland wayland-protocols libdrm systemd-libs libffi gcc-libs vulkan-icd-loader libxkbcommon libglvnd libdisplay-info cairo libx11 libxcb mesa dbus"
             # ALARM's sync db omits %DEPENDS%, so list the test-app
             # pkg-config closure explicitly. x86_64 resolves these from
             # repo metadata, but adding them there is harmless too.
@@ -116,10 +116,10 @@ arch_packages_for_profile() {
 void_packages_for_profile() {
     case "$PROFILE" in
         prod)
-            echo "wayland-devel wayland-protocols libdrm-devel eudev-libudev-devel libffi-devel gcc-libs vulkan-loader-devel libxkbcommon-devel libglvnd-devel libdisplay-info-devel libX11-devel libxcb-devel libxshmfence-devel"
+            echo "wayland-devel wayland-protocols libdrm-devel eudev-libudev-devel libffi-devel gcc-libs vulkan-loader-devel libxkbcommon-devel libglvnd-devel libdisplay-info-devel libX11-devel libxcb-devel libxshmfence-devel dbus dbus-devel"
             ;;
         test|full)
-            echo "wayland-devel wayland-protocols libdrm-devel eudev-libudev-devel libffi-devel gcc-libs vulkan-loader-devel libxkbcommon-devel libglvnd-devel libdisplay-info-devel cairo-devel libX11-devel libxcb-devel MesaLib-devel"
+            echo "wayland-devel wayland-protocols libdrm-devel eudev-libudev-devel libffi-devel gcc-libs vulkan-loader-devel libxkbcommon-devel libglvnd-devel libdisplay-info-devel cairo-devel libX11-devel libxcb-devel MesaLib-devel dbus-devel"
             ;;
     esac
 }

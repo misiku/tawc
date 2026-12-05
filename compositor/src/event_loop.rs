@@ -7,7 +7,7 @@
 
 use std::ffi::c_void;
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use log::{error, info, warn};
 use smithay::reexports::wayland_server::Resource;
@@ -41,7 +41,7 @@ use crate::vsync::VsyncEvent;
 use crate::clipboard::ClipboardEvent;
 
 use crate::compositor::{ClientState, TawcKeyboardFocus, TawcState};
-use crate::pointer_emulation::{FullGesture, Gesture, Mode as Emulation};
+use crate::pointer_emulation::{FullGesture, Gesture, ImePress, Mode as Emulation};
 use crate::placement::Role;
 use crate::render;
 
@@ -262,6 +262,101 @@ const BTN_RIGHT: u32 = 0x111;
 const FULL_TOUCH_SLOP: f64 = 8.0;
 /// `Full` emulation: hold this long without moving to right-click.
 const FULL_LONG_PRESS: Duration = Duration::from_millis(500);
+/// X11 soft keyboard: long-press (Hover/None) or double-tap (Full) opens
+/// the Android IME for the touched X11 window.
+const X11_IME_LONG_PRESS: Duration = Duration::from_millis(500);
+const X11_IME_DOUBLE_TAP: Duration = Duration::from_millis(300);
+const X11_IME_SLOP: f64 = 8.0;
+
+/// Host of the X11 window under `hit`, when it is an auxiliary-free window
+/// on the touched host.
+fn x11_ime_host(data: &TawcState, activity_id: &ActivityId, hit: &Hit) -> Option<ActivityId> {
+    let x11 = data.x11_surface_for_wl_surface(&hit.surface)?;
+    if crate::xwayland::is_auxiliary_x11_surface(x11) {
+        return None;
+    }
+    let host = data.x11_surface_host(x11)?;
+    (host == *activity_id).then_some(host)
+}
+
+/// Show the Android IME for `host`'s X11 window, if the keyboard focus is
+/// still there (the gesture may have raced a focus change).
+fn open_x11_ime(data: &mut TawcState, host: &ActivityId) {
+    let focused_here = data
+        .seat
+        .get_keyboard()
+        .and_then(|keyboard| keyboard.current_focus())
+        .and_then(|focus| match focus {
+            TawcKeyboardFocus::X11(surface) => data.x11_surface_host(&surface),
+            TawcKeyboardFocus::Wayland(_) => None,
+        })
+        .is_some_and(|focused| &focused == host);
+    if !focused_here {
+        return;
+    }
+    data.text_input_state.open_x11_session(host.clone());
+    data.needs_render = true;
+}
+
+/// Arm the long-press IME trigger for a fresh touch on an X11 window.
+fn arm_x11_ime_long_press(
+    data: &mut TawcState,
+    activity_id: &ActivityId,
+    id: i32,
+    hit: Option<&Hit>,
+    screen: Point<f64, Logical>,
+) {
+    if data.pointer_emulation.ime_press.is_some() || !data.pointer_emulation.gestures.is_empty() {
+        return;
+    }
+    let Some(host) = hit.and_then(|hit| x11_ime_host(data, activity_id, hit)) else {
+        return;
+    };
+    let timer = data
+        .loop_handle()
+        .insert_source(Timer::from_duration(X11_IME_LONG_PRESS), move |_, _, data| {
+            let target = data.pointer_emulation.ime_press.as_mut().and_then(|press| {
+                (press.slot == id).then(|| {
+                    press.timer = None;
+                    (press.host.clone(), press.down)
+                })
+            });
+            if let Some((host, down)) = target {
+                // Hover/None touch never clicks, so the field under the
+                // finger is not focused yet. Click it before opening the
+                // session or the committed text has nowhere to go.
+                let time = data.start_time.elapsed().as_millis() as u32;
+                pointer_motion_to(data, &host, down, time);
+                pointer_button(data, &host, BTN_LEFT, true, time);
+                pointer_button(data, &host, BTN_LEFT, false, time);
+                open_x11_ime(data, &host);
+            }
+            TimeoutAction::Drop
+        })
+        .ok();
+    data.pointer_emulation.ime_press = Some(ImePress {
+        slot: id,
+        host,
+        down: screen,
+        timer,
+    });
+}
+
+/// Cancel the long-press trigger for `slot` (movement or lift).
+fn cancel_x11_ime_press(data: &mut TawcState, slot: i32) {
+    if data
+        .pointer_emulation
+        .ime_press
+        .as_ref()
+        .is_some_and(|press| press.slot == slot)
+    {
+        if let Some(press) = data.pointer_emulation.ime_press.take() {
+            if let Some(timer) = press.timer {
+                data.loop_handle().remove(timer);
+            }
+        }
+    }
+}
 
 fn touch_down(
     data: &mut TawcState,
@@ -280,7 +375,37 @@ fn touch_down(
     }
     let pointer = data.seat.get_pointer().is_some();
 
+    if mode != Emulation::Full {
+        // Long-press on an X11 window opens the Android IME (Full uses a
+        // double-tap instead: its long-press is right-click).
+        arm_x11_ime_long_press(data, activity_id, id, resolution.hit.as_ref(), screen);
+    }
+
     if mode == Emulation::Full && pointer {
+        // Second tap of a double-tap on the same X11 window: swallow the
+        // click and show the IME.
+        if data.pointer_emulation.full.is_none() {
+            if let Some((when, down, tap_host)) = data.pointer_emulation.ime_last_tap.take() {
+                let delta = screen - down;
+                let same_window = resolution
+                    .hit
+                    .as_ref()
+                    .and_then(|hit| x11_ime_host(data, activity_id, hit))
+                    .as_ref()
+                    == Some(&tap_host);
+                if when.elapsed() <= X11_IME_DOUBLE_TAP
+                    && delta.x.hypot(delta.y) <= X11_IME_SLOP
+                    && same_window
+                {
+                    if let Some(hit) = resolution.hit.as_ref() {
+                        data.set_input_focus(Some(&hit.surface));
+                    }
+                    open_x11_ime(data, &tap_host);
+                    data.pointer_emulation.gestures.insert(id, Gesture::Ignored);
+                    return;
+                }
+            }
+        }
         let gesture = if data.pointer_emulation.full.is_some() {
             Gesture::Ignored
         } else {
@@ -342,6 +467,14 @@ fn touch_down(
 }
 
 fn touch_motion(data: &mut TawcState, id: i32, screen: Point<f64, Logical>, time: u32) {
+    if data.pointer_emulation.ime_press.as_ref().is_some_and(|press| {
+        press.slot == id && {
+            let delta = screen - press.down;
+            delta.x.hypot(delta.y) > X11_IME_SLOP
+        }
+    }) {
+        cancel_x11_ime_press(data, id);
+    }
     match data.pointer_emulation.gestures.get(&id).copied() {
         Some(Gesture::Full) => return full_motion(data, screen, time),
         Some(Gesture::Ignored) => return,
@@ -366,8 +499,21 @@ fn touch_motion(data: &mut TawcState, id: i32, screen: Point<f64, Logical>, time
 }
 
 fn touch_up(data: &mut TawcState, id: i32, time: u32) {
+    cancel_x11_ime_press(data, id);
     match data.pointer_emulation.gestures.remove(&id) {
-        Some(Gesture::Full) => return full_up(data, time),
+        Some(Gesture::Full) => {
+            // Record a plain tap so a following tap in time/place can be
+            // recognized as the IME double-tap.
+            let tap = data.pointer_emulation.full.as_ref().and_then(|gesture| {
+                (!gesture.pressed && !gesture.long_pressed)
+                    .then(|| (gesture.down, gesture.host.clone()))
+            });
+            full_up(data, time);
+            if let Some((down, host)) = tap {
+                data.pointer_emulation.ime_last_tap = Some((Instant::now(), down, host));
+            }
+            return;
+        }
         Some(Gesture::Ignored) => return,
         Some(Gesture::Touch { .. }) | None => {}
     }
@@ -573,6 +719,81 @@ fn host_can_receive_hardware_key(data: &TawcState, activity_id: &ActivityId) -> 
     data.desktop.foreground_host() == Some(activity_id) && data.hosts.contains_key(activity_id)
 }
 
+/// Whether the keyboard focus is an ordinary X11 window (the fcitx
+/// bridge's target).
+fn x11_keyboard_focus(data: &TawcState) -> bool {
+    let Some(focus) = data
+        .seat
+        .get_keyboard()
+        .and_then(|keyboard| keyboard.current_focus())
+    else {
+        return false;
+    };
+    match focus {
+        TawcKeyboardFocus::X11(surface) => {
+            surface.alive() && !crate::xwayland::is_auxiliary_x11_surface(&surface)
+        }
+        TawcKeyboardFocus::Wayland(_) => false,
+    }
+}
+
+/// Offer the key to the rootfs fcitx bridge. Returns true when fcitx
+/// consumed it (including its commits, which are typed into X11 here).
+fn try_x11_ime_key(data: &mut TawcState, evdev_keycode: u32, pressed: bool) -> bool {
+    use smithay::input::keyboard::xkb;
+
+    if !x11_keyboard_focus(data) {
+        return false;
+    }
+    let Some(keyboard) = data.seat.get_keyboard() else {
+        return false;
+    };
+    let (keysym, mods) = keyboard.with_xkb_state(data, |ctx| {
+        let xkb = ctx.xkb().lock().unwrap();
+        // SAFETY: the reference is used only while `xkb` is locked here.
+        let state = unsafe { xkb.state() };
+        let key = xkb::Keycode::new(evdev_keycode + 8);
+        let keysym = state.key_get_one_sym(key).raw();
+        let mods = state.serialize_mods(
+            xkb::STATE_MODS_DEPRESSED | xkb::STATE_MODS_LATCHED | xkb::STATE_MODS_LOCKED,
+        );
+        (keysym, mods)
+    });
+
+    if data.x11_ime.is_none() {
+        let now = std::time::Instant::now();
+        if data
+            .x11_ime_start_at
+            .is_none_or(|at| now.duration_since(at) > std::time::Duration::from_secs(2))
+        {
+            data.x11_ime_start_at = Some(now);
+            crate::start_x11_ime_from_native();
+        }
+        data.x11_ime = crate::x11_ime::X11Ime::connect();
+    }
+    let time = data.start_time.elapsed().as_millis() as u32;
+    let result = match data.x11_ime.as_mut() {
+        Some(ime) => ime.key(evdev_keycode + 8, keysym, mods, time, !pressed),
+        None => None,
+    };
+    match result {
+        Some(result) => {
+            for text in result.commits {
+                data.inject_x11_text(&text, 0, 0);
+            }
+            if result.forward {
+                return false;
+            }
+            result.handled
+        }
+        None => {
+            // Timeout: keep the connection (a late reply is matched by
+            // sequence number) and let the key take the X11 path.
+            false
+        }
+    }
+}
+
 fn handle_hardware_key(
     data: &mut TawcState,
     activity_id: &ActivityId,
@@ -585,12 +806,22 @@ fn handle_hardware_key(
         if !host_can_receive_hardware_key(data, activity_id) {
             return;
         }
-        if data.hardware_keys_down.insert(key) {
+        if data.hardware_keys_down.insert(key.clone()) {
+            if try_x11_ime_key(data, evdev_keycode, true) {
+                data.x11_ime_keys.insert(key);
+                return;
+            }
             send_keyboard_key_state(data, evdev_keycode, true);
         }
         return;
     }
 
+    if data.x11_ime_keys.remove(&key) {
+        // The press was consumed by fcitx; keep the release out of X11.
+        try_x11_ime_key(data, evdev_keycode, false);
+        data.hardware_keys_down.remove(&key);
+        return;
+    }
     if data.hardware_keys_down.remove(&key) {
         send_keyboard_key_state(data, evdev_keycode, false);
     }
@@ -995,6 +1226,16 @@ pub fn run(
             TextInputEvent::KeyState { keycode, pressed } => {
                 send_keyboard_key_state(data, keycode, pressed);
             }
+            // X11 has no text-input protocol: committed text is typed into
+            // the focused window via XTEST. Preedit is ignored — the
+            // Android IME shows its own composition UI.
+            TextInputEvent::CommitString { text, delete_before, delete_after }
+                if data.text_input_state.x11_session_active() =>
+            {
+                data.inject_x11_text(&text, delete_before, delete_after);
+            }
+            TextInputEvent::SetPreeditString { .. } | TextInputEvent::FinishComposingText
+                if data.text_input_state.x11_session_active() => {}
             _ => {
                 data.text_input_state.handle_android_event(evt);
             }

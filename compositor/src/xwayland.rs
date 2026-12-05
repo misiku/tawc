@@ -511,8 +511,13 @@ fn cleanup_xwayland_runtime_state(state: &mut TawcState) {
     state.xdisplay = None;
     state.xwayland_client = None;
     // Every X11Surface is about to die with the Xwayland connection; drop
-    // keyboard focus so no leave/activation is attempted on it.
+    // keyboard focus so no leave/activation is attempted on it, and end
+    // any soft-keyboard session targeting an X11 window.
     state.set_keyboard_focus(None);
+    state.text_input_state.close_x11_session();
+    state.x11_text = None;
+    state.x11_ime = None;
+    state.x11_ime_keys.clear();
 
     let clear_x11_clipboard = current_data_device_selection_userdata(&state.seat)
         .as_deref()

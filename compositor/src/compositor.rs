@@ -307,6 +307,17 @@ pub struct TawcState {
     /// X display number Xwayland is listening on. None until the
     /// XWayland Ready event arrives.
     pub xdisplay: Option<u32>,
+    /// XTEST text injector for the X11 soft keyboard; created lazily on
+    /// the first commit once Xwayland is running.
+    pub x11_text: Option<crate::x11_text::X11TextInjector>,
+    /// Connection to the rootfs fcitx bridge; created on the first
+    /// hardware key while an X11 window has focus.
+    pub x11_ime: Option<crate::x11_ime::X11Ime>,
+    /// Hardware keys whose press the fcitx bridge consumed. Their release
+    /// goes to the bridge too, so X11 never sees half a key.
+    pub x11_ime_keys: std::collections::HashSet<(ActivityId, u32)>,
+    /// Throttles lazy IME start requests while the helper boots.
+    pub x11_ime_start_at: Option<std::time::Instant>,
     /// Wayland client object for the running Xwayland, retained so runtime
     /// GUI-scale changes can update its client scale.
     pub xwayland_client: Option<Client>,
@@ -586,6 +597,10 @@ impl TawcState {
             xwm: None,
             x11_surfaces: Vec::new(),
             xdisplay: None,
+            x11_text: None,
+            x11_ime: None,
+            x11_ime_keys: std::collections::HashSet::new(),
+            x11_ime_start_at: None,
             xwayland_client: None,
             render,
             output,
@@ -761,8 +776,37 @@ impl TawcState {
         let target_activity_id = focus_surface
             .as_ref()
             .and_then(|surface| self.desktop.host_for_surface(surface));
-        self.text_input_state
-            .update_focus(focus_surface.as_ref(), target_activity_id.as_ref());
+        let x11_focused = matches!(focus.as_ref(), Some(TawcKeyboardFocus::X11(_)));
+        self.text_input_state.update_focus(
+            focus_surface.as_ref(),
+            target_activity_id.as_ref(),
+            x11_focused,
+        );
+    }
+
+    /// Deliver Android-IME committed text to the focused X11 window via
+    /// XTEST. `delete_before`/`delete_after` become Backspace/Delete.
+    pub fn inject_x11_text(&mut self, text: &str, delete_before: u32, delete_after: u32) {
+        let Some(display) = self.xdisplay else {
+            return;
+        };
+        if self.x11_text.is_none() {
+            let dir = crate::app_paths::get().xwayland_runtime_dir.clone();
+            match crate::x11_text::X11TextInjector::connect(&dir, display) {
+                Ok(injector) => self.x11_text = Some(injector),
+                Err(e) => {
+                    warn!("x11-text: unavailable: {e}");
+                    return;
+                }
+            }
+        }
+        let Some(injector) = self.x11_text.as_mut() else {
+            return;
+        };
+        if !injector.type_text(text, delete_before, delete_after) {
+            warn!("x11-text: injection failed; dropping the X connection");
+            self.x11_text = None;
+        }
     }
 
     /// Live `X11Surface` backed by `wl`, if any. Duplicate entries from a

@@ -888,9 +888,53 @@ Additional pieces:
   Wayland: the default Hover moves without clicking; Full (or a launcher entry
   override) is required. Per-entry overrides resolve X11 windows by
   `_NET_WM_PID` (the app's process), not Xwayland's credentials.
-- Soft-keyboard text is still Wayland-only: `text-input-v3` is a Wayland
-  protocol and Xwayland does not bind it; there is no XIM server. Hardware
-  keys work once the X focus is set.
+- Text input on X11 goes through the Android IME: touch long-press/double-tap
+  opens an X11 editing session and commits are typed via XTEST (see "X11
+  text input" below).
+
+## X11 text input
+
+X11 has no `text-input-v3` equivalent, and neither Android IMEs nor the
+apps' own toolkit support covers it reliably (Sogou/Gboard do not compose
+hardware keys; Debian chromium does not use GTK XIM). TAWC therefore has
+two paths:
+
+- **Android soft keyboard.** A touch gesture opens an "X11 editing
+  session": long-press (~500 ms, <8 px) in Hover/None pointer emulation,
+  double-tap in Full (where long-press is right-click). The gesture focuses
+  the window, shows the IME, and pushes a generic
+  `TYPE_CLASS_TEXT | NO_SUGGESTIONS` EditorInfo; in Hover/None it also
+  delivers one left click at the held point so the widget under the finger
+  gets focus. Committed text is typed into the focused X11 window through
+  XTEST (`compositor/src/x11_text.rs`): a spare keycode is temporarily
+  mapped to a Unicode keysym per character (the `xdotool type` method),
+  with Backspace/Delete for the commit's delete deltas and Return/Tab for
+  control characters. In-app preedit is not shown; the IME draws its own
+  composition. The session ends when focus leaves the window or Xwayland
+  stops; re-triggering re-shows the keyboard.
+- **Physical keyboard.** A rootfs helper (`ime-bridge/tawc-ime-bridge.c`,
+  shipped as `assets/ime/<abi>/tawc-ime-bridge` and copied into the rootfs
+  on demand) owns an fcitx5 D-Bus input context
+  (`org.fcitx.Fcitx.InputMethod1` / `InputContext1`). The compositor
+  forwards hardware keys to it while an ordinary X11 window has the
+  keyboard focus (`compositor/src/x11_ime.rs`, abstract socket
+  `@tawc-ime`), and fcitx answers whether it consumed the key. Unconsumed
+  keys take the normal `wl_keyboard` path, so English typing and app
+  shortcuts are unaffected. `CommitString` text comes back and is typed
+  into the focused window through the same XTEST injector; candidates and
+  preedit are drawn by fcitx's own X11 UI, which rides the parent host as
+  an auxiliary window. fcitx + the helper start lazily on the first X11
+  hardware key (`X11Ime` in the app) and stop with the compositor.
+  Rootfs needs `fcitx5` and `dbus` (installed by default). Which engines
+  the user wants is their choice: `fcitx5-configtool` adds them, e.g.
+  `fcitx5-chinese-addons` for Pinyin, and is deliberately not a default
+  dependency. No profile is seeded either, so fcitx starts with its
+  keyboard-only default; only the activation behavior
+  (`ActiveByDefault=True`, so a user-added engine needs no Ctrl+Space) is
+  written on first run.
+
+The guest only needs `LC_CTYPE=C.UTF-8` (set by `RootfsEnv`) for UTF-8
+text; no XIM server or locale generation is involved.
 
 ## SELinux: app exec of bundled binaries
 
