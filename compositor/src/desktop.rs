@@ -224,7 +224,11 @@ impl DesktopRegistry {
             .get(host_id)?
             .elements()
             .rev()
-            .filter(|window| !window.x11_surface().is_some_and(|x11| x11.is_override_redirect()))
+            .filter(|window| {
+                !window
+                    .x11_surface()
+                    .is_some_and(crate::xwayland::is_auxiliary_x11_surface)
+            })
             .find_map(|window| window.wl_surface().map(|surface| surface.into_owned()))
     }
 
@@ -244,8 +248,13 @@ impl DesktopRegistry {
         self.surface_to_host
             .iter()
             .find_map(|(surface, assigned)| {
-                (assigned == host_id && self.windows.contains_key(surface))
-                    .then(|| surface.clone())
+                (assigned == host_id
+                    && self.windows.get(surface).is_some_and(|window| {
+                        !window
+                            .x11_surface()
+                            .is_some_and(crate::xwayland::is_auxiliary_x11_surface)
+                    }))
+                .then(|| surface.clone())
             })
     }
 
@@ -311,6 +320,28 @@ impl DesktopRegistry {
             space.raise_element(child, false);
         }
         space.refresh();
+    }
+
+    /// Raise the window rooted at `surface` within `host_id`, keeping its
+    /// child dialogs above it. Used when an X11 client asks to be activated.
+    pub fn raise_window(&mut self, host_id: &ActivityId, surface: &WlSurface) -> bool {
+        let Some(window) = self.windows.get(surface).cloned() else {
+            return false;
+        };
+        let Some(space) = self.host_spaces.get_mut(host_id) else {
+            return false;
+        };
+        space.raise_element(&window, false);
+        let children: Vec<Window> = space
+            .elements()
+            .filter(|candidate| is_child_of(candidate, &window))
+            .cloned()
+            .collect();
+        for child in &children {
+            space.raise_element(child, false);
+        }
+        space.refresh();
+        true
     }
 
     fn sync_window_anchor_if_mapped(&mut self, surface: &WlSurface, window: &Window) {

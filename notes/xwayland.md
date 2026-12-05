@@ -744,45 +744,51 @@ Recording it here so we don't re-derive the answer.
 
 X11 toplevels go through the same host-and-Activity model as Wayland
 toplevels (see [multi-activity.md](multi-activity.md)) — every X11
-toplevel gets its own Android task, except for child-style windows
-that ride on a parent.
+toplevel gets its own Android task, except for **auxiliary** windows
+that ride on another window.
 
-X11-specific code only translates X11 parent/transient state into an
-optional parent host. The final choice uses
-`DesktopRegistry::choose_host`, the same parent/single-activity/new-
-activity policy used for Wayland toplevels:
+`is_auxiliary_x11_surface` (`xwayland.rs`) classifies a window as
+auxiliary when it is override-redirect or has an EWMH auxiliary type:
+`Tooltip`, `Menu`, `PopupMenu`, `DropdownMenu`, `Combo`, `Dnd`,
+`Notification`, or a `Utility` window that is transient to a parent.
+These windows never spawn or claim an Activity and never take keyboard
+focus.
 
-- **Override-redirect popups** (menus, tooltips, dropdowns, splash
-  screens) ride on the parent toplevel's host. These are
-  client-controlled, briefly-mapped windows; spawning a recents card
-  per dropdown would be ridiculous.
-- **`transient_for` windows** (modal dialogs, file pickers, "About"
-  boxes) likewise ride on the parent's host — same logic as
-  Wayland's `toplevel.parent()` short-circuit. They keep the size they
-  ask for (map and `configure_request`), clamped to the host, and are
-  centered over a scrim like Wayland dialogs.
+Host resolution for an auxiliary window, in order:
 
-Every non-override-redirect X11 window sits at X position `(0,0)`; centering
-and fit-scaling happen only at composite time (`placement.rs`). Override-redirect
-windows keep their own X position: smithay stores it on `ConfigureNotify`
-(`X11Surface::geometry().loc`), and the window is drawn at that position
-relative to its `WM_TRANSIENT_FOR` window, else the topmost window below it,
-through that window's placement and scale.
-- **Plain toplevels** (e.g. `xterm`, `xeyes`, `glxgears`, the main
-  window of a Wine app) each mint a fresh `ActivityId` and trigger
-  `spawn_activity_from_native(&host)` — the same reverse-JNI to
-  `NativeBridge.spawnActivity` that Wayland's `assign_toplevel_to_host`
-  uses. Kotlin opens `CompositorActivity` with
-  `tawc://activity/<id>`, which registers as that host on creation.
-- **`single_activity_mode`** (config flag, off by default) collapses
-  everything onto the first existing host, matching the same flag's
-  effect on Wayland toplevels.
+1. its resolved `WM_TRANSIENT_FOR` parent's host;
+2. the host of the window under the pointer (`TawcState::pointer_focus`
+   → `DesktopRegistry::host_for_surface`);
+3. a recently mapped hosted X11 window with the same `_NET_WM_PID`
+   (Xwayland is the Wayland client, so this is the only app identity);
+4. the visible/foreground host;
+5. any registered host.
 
-Net effect: spawning 5 xterms from a chroot session gives 5 recents
-cards, same as 5 Wayland-native terminals would. A right-click menu
-inside one of those xterms doesn't spawn anything — it lives on the
-xterm's task. xclock-style single-window apps still appear as one
-recents card.
+If none exists it mints an invisible host with `spawn_activity=false`;
+it never starts an Activity. A `transient_for` dialog whose parent
+cannot be resolved uses the same fallback instead of becoming a task of
+its own. Plain toplevels still use `DesktopRegistry::choose_host` and
+each gets an Activity. `single_activity_mode` (config flag, off by
+default) collapses everything onto the first existing host.
+
+`PendingHost` is overwritten on every map (`remember_pending_host`) and
+taken at association; a remapped window therefore reuses its new host
+instead of falling into a fresh assignment (which could spawn twice for
+a normal window).
+
+Auxiliary windows keep their client geometry: they are not configured
+to the host size, and `placement.rs` treats them like override-redirect
+windows (own X position relative to the transient parent, else the
+topmost window below, through that window's placement/scale). Their
+titles/classes do not update the host's recents metadata.
+
+The visible effect: spawning 5 xterms from a chroot session gives 5
+recents cards, same as 5 Wayland-native terminals would. A right-click
+menu or hover tooltip inside one of those xterms lives on the xterm's
+task and spawns nothing. Before this policy, Chromium X11 tooltips
+(override-redirect without `WM_TRANSIENT_FOR`) each created a black
+Activity, which stole focus, produced a recents card and made
+right-click/wheel look broken.
 
 ### X11 client scale / HiDPI
 
@@ -850,6 +856,41 @@ x11_surfaces every commit, picking up any whose wl_surface is now
 set but whose host entry is missing. The same helper also runs from
 the frame timer before rendering, so the gap is closed even if no
 further commits fire after smithay's belated binding.
+
+### X11 keyboard/pointer focus and activation
+
+Xwayland feeds its `wl_keyboard`/`wl_pointer` into the X server, but only the
+X window manager can call `XSetInputFocus`. TAWC's seat focuses
+`TawcKeyboardFocus::{Wayland(WlSurface), X11(X11Surface)}`
+(`compositor/src/compositor.rs`); the X11 variant delegates to
+`X11Surface`'s `KeyboardTarget`, which issues `XSetInputFocus` and
+`WM_TAKE_FOCUS` on enter and clears focus on leave. `PointerFocus` and
+`TouchFocus` stay `WlSurface`: pointer/touch already arrive through
+Xwayland's own seat binding, and this avoids a second wrapper in the
+pointer-grab path.
+
+Additional pieces:
+
+- Resolution: `x11_surface_for_wl_surface` maps a committed wl_surface to its
+  live `X11Surface`; override-redirect windows (menus/tooltips) are excluded
+  from keyboard focus. Duplicate/dead entries from a remap are ignored.
+- `_NET_WM_STATE_FOCUSED` is set on the focused X11 window and cleared on the
+  rest. Smithay publishes root `_NET_ACTIVE_WINDOW` from the resulting
+  `FocusIn`.
+- `XwmHandler::active_window_request` honors `_NET_ACTIVE_WINDOW` only when the
+  requesting window belongs to the foreground host; it raises the window
+  within its host and focuses it, and is idempotent.
+- After a late X11Surface ↔ wl_surface association, `focus_host_if_visible`
+  re-derives focus, closing the startup race where `FocusChanged` arrives
+  before the window is bound. Xwayland teardown resets keyboard focus before
+  the old surfaces die.
+- Touch taps on X11 windows follow the same pointer-emulation rules as
+  Wayland: the default Hover moves without clicking; Full (or a launcher entry
+  override) is required. Per-entry overrides resolve X11 windows by
+  `_NET_WM_PID` (the app's process), not Xwayland's credentials.
+- Soft-keyboard text is still Wayland-only: `text-input-v3` is a Wayland
+  protocol and Xwayland does not bind it; there is no XIM server. Hardware
+  keys work once the X focus is set.
 
 ## SELinux: app exec of bundled binaries
 

@@ -48,7 +48,8 @@ class EntryLauncherTest {
 
     @Test
     fun chromiumX11GetsForcedDpr() = assertEquals(
-        "--x --ozone-platform=x11 --no-sandbox --force-device-scale-factor=3.0",
+        "--x --ozone-platform=x11 --no-sandbox --force-device-scale-factor=3.0 " +
+            "--disable-high-precision-scrolling",
         argsSeen(chromium = true, exec = "app --x --ozone-platform=x11", dsf = 3f),
     )
 
@@ -56,6 +57,15 @@ class EntryLauncherTest {
     fun chromiumWaylandKeepsServerScale() = assertEquals(
         "--x --ozone-platform=wayland --no-sandbox",
         argsSeen(chromium = true, exec = "app --x --ozone-platform=wayland", dsf = 3f),
+    )
+
+    @Test
+    fun chromiumX11LegacyScrollNotDuplicated() = assertEquals(
+        "--x --disable-high-precision-scrolling --ozone-platform=x11 --no-sandbox",
+        argsSeen(
+            chromium = true,
+            exec = "app --x --disable-high-precision-scrolling --ozone-platform=x11",
+        ),
     )
 
     @Test

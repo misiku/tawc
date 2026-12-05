@@ -4,6 +4,7 @@
 //! Renderer/EGL details stay grouped in render::RenderState, which is carried
 //! by TawcState because Smithay callbacks use one concrete state type.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -14,6 +15,8 @@ use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::backend::renderer::{buffer_type, BufferType};
 use smithay::delegate_dispatch2;
 use smithay::input::{Seat, SeatHandler, SeatState};
+use smithay::backend::input::KeyState;
+use smithay::input::keyboard::{KeyboardTarget, KeysymHandle, ModifiersState};
 use smithay::input::dnd::DndGrabHandler;
 use smithay::input::keyboard::XkbConfig;
 use smithay::reexports::wayland_server::protocol::{wl_output, wl_seat};
@@ -31,7 +34,7 @@ use smithay::reexports::wayland_protocols_misc::server_decoration::server::{
     },
     org_kde_kwin_server_decoration_manager::Mode as KdeDefaultDecorationMode,
 };
-use smithay::utils::{Logical, Point, Rectangle, Serial, Size};
+use smithay::utils::{IsAlive, Logical, Point, Rectangle, Serial, Size};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     self, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
@@ -40,6 +43,7 @@ use smithay::wayland::fractional_scale::{
     self, FractionalScaleHandler, FractionalScaleManagerState,
 };
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
+use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::selection::data_device::{
     DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
 };
@@ -331,6 +335,107 @@ pub struct TawcState {
     pub last_rendered_toplevels: usize,
 }
 
+/// Keyboard focus target. Wayland clients are focused directly; X11 windows
+/// must go through `X11Surface`, whose `KeyboardTarget` impl issues
+/// `XSetInputFocus` / `WM_TAKE_FOCUS`. Without this the X server keeps its
+/// default PointerRoot focus and X11 clients never receive keys.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
+pub enum TawcKeyboardFocus {
+    Wayland(WlSurface),
+    X11(X11Surface),
+}
+
+impl IsAlive for TawcKeyboardFocus {
+    #[inline]
+    fn alive(&self) -> bool {
+        match self {
+            Self::Wayland(surface) => surface.alive(),
+            Self::X11(surface) => surface.alive(),
+        }
+    }
+}
+
+impl WaylandFocus for TawcKeyboardFocus {
+    #[inline]
+    fn wl_surface(&self) -> Option<Cow<'_, WlSurface>> {
+        match self {
+            Self::Wayland(surface) => Some(Cow::Borrowed(surface)),
+            Self::X11(surface) => surface.wl_surface().map(Cow::Owned),
+        }
+    }
+}
+
+impl From<PopupKind> for TawcKeyboardFocus {
+    #[inline]
+    fn from(popup: PopupKind) -> Self {
+        Self::Wayland(popup.wl_surface().clone())
+    }
+}
+
+/// Popup grabs keep `PointerFocus = WlSurface`; their roots are always
+/// Wayland popups, so the X11 arm is unreachable in practice.
+impl From<TawcKeyboardFocus> for WlSurface {
+    #[inline]
+    fn from(focus: TawcKeyboardFocus) -> Self {
+        match focus {
+            TawcKeyboardFocus::Wayland(surface) => surface,
+            TawcKeyboardFocus::X11(surface) => surface
+                .wl_surface()
+                .expect("X11 keyboard focus without a backing wl_surface"),
+        }
+    }
+}
+
+impl TawcKeyboardFocus {
+    fn inner_keyboard_target(&self) -> &dyn KeyboardTarget<TawcState> {
+        match self {
+            Self::Wayland(surface) => surface,
+            Self::X11(surface) => surface,
+        }
+    }
+}
+
+impl KeyboardTarget<TawcState> for TawcKeyboardFocus {
+    fn enter(
+        &self,
+        seat: &Seat<TawcState>,
+        data: &mut TawcState,
+        keys: Vec<KeysymHandle<'_>>,
+        serial: Serial,
+    ) {
+        self.inner_keyboard_target().enter(seat, data, keys, serial)
+    }
+
+    fn leave(&self, seat: &Seat<TawcState>, data: &mut TawcState, serial: Serial) {
+        self.inner_keyboard_target().leave(seat, data, serial)
+    }
+
+    fn key(
+        &self,
+        seat: &Seat<TawcState>,
+        data: &mut TawcState,
+        key: KeysymHandle<'_>,
+        state: KeyState,
+        serial: Serial,
+        time: u32,
+    ) {
+        self.inner_keyboard_target()
+            .key(seat, data, key, state, serial, time)
+    }
+
+    fn modifiers(
+        &self,
+        seat: &Seat<TawcState>,
+        data: &mut TawcState,
+        modifiers: ModifiersState,
+        serial: Serial,
+    ) {
+        self.inner_keyboard_target()
+            .modifiers(seat, data, modifiers, serial)
+    }
+}
+
 impl TawcState {
     pub fn new(
         display: &mut Display<Self>,
@@ -604,26 +709,90 @@ impl TawcState {
             .expect("loop_handle is set before the event loop runs")
     }
 
+    /// Focus the window backed by `target`, resolving X11 windows to their
+    /// `X11Surface` so the XWM can set X input focus.
     pub fn set_input_focus(&mut self, target: Option<&WlSurface>) {
-        let target_owned = target.cloned();
-        let mut focus_moved = false;
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            focus_moved = keyboard.current_focus().as_ref() != target;
-            let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-            keyboard.set_focus(self, target_owned, serial);
+        let focus = target.map(|wl| self.keyboard_focus_target_for_surface(wl));
+        self.set_keyboard_focus(focus);
+    }
+
+    /// Move keyboard focus to `focus`, mirroring `_NET_WM_STATE_FOCUSED`
+    /// and keeping the data-device / text-input focus on the backing
+    /// wl_surface.
+    pub fn set_keyboard_focus(&mut self, focus: Option<TawcKeyboardFocus>) {
+        let previous = self
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus());
+        let moved = previous.as_ref() != focus.as_ref();
+
+        // Clear the old X11 focused state before the handover. Never call
+        // this from inside an X11Surface enter/leave path.
+        if moved {
+            if let Some(TawcKeyboardFocus::X11(old)) = previous.as_ref() {
+                let _ = old.set_activated(false);
+            }
         }
-        let target_client = target.and_then(|surface| surface.client());
+
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+            keyboard.set_focus(self, focus.clone(), serial);
+        }
+
+        if moved {
+            if let Some(TawcKeyboardFocus::X11(new)) = focus.as_ref() {
+                let _ = new.set_activated(true);
+            }
+        }
+
+        let focus_surface = focus
+            .as_ref()
+            .and_then(|focus| focus.wl_surface().map(|surface| surface.into_owned()));
+        let target_client = focus_surface.as_ref().and_then(|surface| surface.client());
         set_data_device_focus(&self.display_handle, &self.seat, target_client);
         // Age out clipboard offers, after the handover so the one smithay
         // just gave the newly focused client is superseded too — it gets
         // re-offered under the new serial, everyone else's goes stale.
         // Only on a real move: a redundant call would otherwise be able
         // to invalidate the focused client's offer mid-paste.
-        if focus_moved {
+        if moved {
             crate::clipboard::refresh_android_selection(self);
         }
-        let target_activity_id = target.and_then(|surface| self.desktop.host_for_surface(surface));
-        self.text_input_state.update_focus(target, target_activity_id.as_ref());
+        let target_activity_id = focus_surface
+            .as_ref()
+            .and_then(|surface| self.desktop.host_for_surface(surface));
+        self.text_input_state
+            .update_focus(focus_surface.as_ref(), target_activity_id.as_ref());
+    }
+
+    /// Live `X11Surface` backed by `wl`, if any. Duplicate entries from a
+    /// remap are harmless: they share the same X11 window id.
+    pub fn x11_surface_for_wl_surface(&self, wl: &WlSurface) -> Option<&X11Surface> {
+        self.x11_surfaces
+            .iter()
+            .find(|surface| surface.alive() && surface.wl_surface().as_ref() == Some(wl))
+    }
+
+    /// Keyboard focus target for a root/hit surface. Override-redirect X11
+    /// windows (menus, tooltips) stay raw Wayland targets and must not take
+    /// X keyboard focus.
+    pub fn keyboard_focus_target_for_surface(&self, wl: &WlSurface) -> TawcKeyboardFocus {
+        match self.x11_surface_for_wl_surface(wl) {
+            Some(surface) if !crate::xwayland::is_auxiliary_x11_surface(surface) => {
+                TawcKeyboardFocus::X11(surface.clone())
+            }
+            _ => TawcKeyboardFocus::Wayland(wl.clone()),
+        }
+    }
+
+    /// Focus target for `host_id`, X11-aware; same policy as
+    /// [`Self::first_toplevel_for_host`].
+    pub fn first_focus_target_for_host(
+        &self,
+        host_id: &ActivityId,
+    ) -> Option<TawcKeyboardFocus> {
+        self.first_toplevel_for_host(host_id)
+            .map(|wl| self.keyboard_focus_target_for_surface(&wl))
     }
 
     /// Advertise the current scale to one surface through both scale paths:
@@ -1346,7 +1515,7 @@ impl XdgShellHandler for TawcState {
         };
         let grab = match self
             .popup_manager
-            .grab_popup::<Self>(root.clone(), popup, &self.seat, serial)
+            .grab_popup::<Self>(TawcKeyboardFocus::Wayland(root.clone()), popup, &self.seat, serial)
         {
             Ok(grab) => grab,
             Err(e) => {
@@ -1580,7 +1749,7 @@ impl KdeDecorationHandler for TawcState {
 }
 
 impl SeatHandler for TawcState {
-    type KeyboardFocus = WlSurface;
+    type KeyboardFocus = TawcKeyboardFocus;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
 
@@ -1588,7 +1757,7 @@ impl SeatHandler for TawcState {
         &mut self.seat_state
     }
 
-    fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&WlSurface>) {}
+    fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&TawcKeyboardFocus>) {}
     fn cursor_image(
         &mut self,
         _seat: &Seat<Self>,

@@ -152,11 +152,20 @@ impl TawcState {
     /// Mode for a touch landing on `surface`, shown on `host`.
     pub fn pointer_emulation_for(&self, surface: &WlSurface, host: &ActivityId) -> Mode {
         let state = &self.pointer_emulation;
+        // X11 windows' Wayland client is Xwayland, whose credentials never
+        // match the launched app. Use the X11 window's _NET_WM_PID.
+        let pid = self
+            .x11_surface_for_wl_surface(surface)
+            .and_then(|x11| x11.pid())
+            .map(|pid| pid as i32)
+            .or_else(|| {
+                surface
+                    .client()
+                    .and_then(|c| c.get_credentials(&self.display_handle).ok())
+                    .map(|cred| cred.pid)
+            });
         if !state.sessions.is_empty() {
-            let sid = surface
-                .client()
-                .and_then(|c| c.get_credentials(&self.display_handle).ok())
-                .and_then(|cred| crate::launch::session_of(cred.pid));
+            let sid = pid.and_then(crate::launch::session_of);
             if let Some(mode) = sid.and_then(|sid| state.sessions.get(&sid)) {
                 return *mode;
             }

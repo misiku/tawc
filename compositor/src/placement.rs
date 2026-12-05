@@ -68,7 +68,11 @@ impl Role {
             return if toplevel.parent().is_some() { Role::Child } else { Role::Toplevel };
         }
         match window.x11_surface() {
-            Some(x11) if x11.is_override_redirect() => Role::OverrideRedirect,
+            // Menus/tooltips keep their own X geometry and must not be
+            // fit-scaled like a toplevel.
+            Some(x11) if crate::xwayland::is_auxiliary_x11_surface(x11) => {
+                Role::OverrideRedirect
+            }
             Some(x11) if x11.is_transient_for().is_some() => Role::Child,
             _ => Role::Toplevel,
         }

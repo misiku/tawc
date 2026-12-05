@@ -660,9 +660,11 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
      * button held come through the touch listener as ACTION_MOVE, moves
      * without one come through [TawcSurfaceView.onHoverEvent]. Android
      * reports buttons as a bitmask rather than per-button actions, so
-     * presses and releases come from diffing that mask —
-     * ACTION_BUTTON_PRESS/RELEASE are ignored because the diff already
-     * covers them.
+     * presses and releases come from diffing that mask. A sole click of any
+     * button arrives as ACTION_DOWN/UP with `buttonState` set; a button
+     * pressed while another is already held arrives only as
+     * ACTION_BUTTON_PRESS/RELEASE, which feed the same mask diff (an
+     * already-delivered press is a no-op).
      *
      * ACTION_HOVER_EXIT is deliberately dropped, not mapped to
      * `wl_pointer.leave`: Android synthesizes one before every mouse
@@ -694,6 +696,11 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
             }
             MotionEvent.ACTION_HOVER_EXIT -> Unit
             MotionEvent.ACTION_CANCEL -> syncMouseButtons(event, 0)
+            MotionEvent.ACTION_BUTTON_PRESS,
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                sendPointerMotion(event)
+                syncMouseButtons(event, event.buttonState)
+            }
             MotionEvent.ACTION_SCROLL -> {
                 sendPointerMotion(event)
                 sendPointerScroll(event)
@@ -928,10 +935,12 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
      *
      * `kind`:
      *  - `move` — one hover move
-     *  - `button` — Android's full click sequence for `button` (default
-     *    `primary`): HOVER_EXIT, DOWN, BUTTON_PRESS, BUTTON_RELEASE, UP,
-     *    HOVER_ENTER. The hover events are part of the shape on purpose:
-     *    they are what a click must *not* turn into a leave/enter pair.
+     *  - `button` — a sole click of `button` (default `primary`):
+     *    HOVER_EXIT, DOWN with `buttonState`, UP, HOVER_ENTER. The hover
+     *    events are part of the shape on purpose: they are what a click
+     *    must *not* turn into a leave/enter pair.
+     *  - `button-chord` — a non-primary button pressed while another is
+     *    held: BUTTON_PRESS/BUTTON_RELEASE only (no DOWN/UP).
      *  - `scroll` / `hscroll` — one ACTION_SCROLL of `amount` detents
      *  - `hover-exit` — a bare HOVER_EXIT
      *
@@ -1008,10 +1017,12 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
             "button" -> {
                 send(MotionEvent.ACTION_HOVER_EXIT, 0, 0f, 0f)
                 send(MotionEvent.ACTION_DOWN, buttonBit, 0f, 0f)
-                send(MotionEvent.ACTION_BUTTON_PRESS, buttonBit, 0f, 0f)
-                send(MotionEvent.ACTION_BUTTON_RELEASE, 0, 0f, 0f)
                 send(MotionEvent.ACTION_UP, 0, 0f, 0f)
                 send(MotionEvent.ACTION_HOVER_ENTER, 0, 0f, 0f)
+            }
+            "button-chord" -> {
+                send(MotionEvent.ACTION_BUTTON_PRESS, buttonBit, 0f, 0f)
+                send(MotionEvent.ACTION_BUTTON_RELEASE, 0, 0f, 0f)
             }
             "scroll" -> send(MotionEvent.ACTION_SCROLL, 0, amount, 0f)
             "hscroll" -> send(MotionEvent.ACTION_SCROLL, 0, 0f, amount)

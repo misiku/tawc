@@ -40,7 +40,7 @@ use crate::text_input::TextInputEvent;
 use crate::vsync::VsyncEvent;
 use crate::clipboard::ClipboardEvent;
 
-use crate::compositor::{ClientState, TawcState};
+use crate::compositor::{ClientState, TawcKeyboardFocus, TawcState};
 use crate::pointer_emulation::{FullGesture, Gesture, Mode as Emulation};
 use crate::placement::Role;
 use crate::render;
@@ -145,7 +145,16 @@ fn resolve_touch_down(
 ) -> TouchResolution {
     let hit = surface_at(data, activity_id, screen);
     let keyboard_focus = match hit.as_ref().map(|hit| &hit.surface) {
-        Some(surface) if is_in_xdg_popup_tree(surface) => KeyboardFocusAction::Keep,
+        // X11 menus/tooltips and Wayland popups never take keyboard focus;
+        // moving it would clear the parent's X focus / _NET_WM_STATE.
+        Some(surface)
+            if is_in_xdg_popup_tree(surface)
+                || data
+                    .x11_surface_for_wl_surface(surface)
+                    .is_some_and(crate::xwayland::is_auxiliary_x11_surface) =>
+        {
+            KeyboardFocusAction::Keep
+        }
         Some(surface) => KeyboardFocusAction::Set(main_surface_for_subsurface_tree(surface)),
         None => KeyboardFocusAction::Clear,
     };
@@ -594,7 +603,10 @@ fn dismiss_topmost_grabbing_popup(data: &mut TawcState, activity_id: &ActivityId
     if grab.has_ended() {
         return false;
     }
-    let Some(surface) = grab.current_grab() else {
+    let Some(surface) = grab
+        .current_grab()
+        .and_then(|focus| focus.wl_surface().map(|surface| surface.into_owned()))
+    else {
         return false;
     };
     if host_for_surface(data, &surface).as_ref() != Some(activity_id) {
@@ -1688,6 +1700,34 @@ fn set_host_foreground(state: &mut TawcState, host_id: &crate::host::ActivityId,
             crate::compositor::send_pending_toplevel_configure(&t, None);
         }
     }
+
+    // X11 windows mirror `_NET_WM_STATE_FOCUSED` from the keyboard focus.
+    // On backgrounding, clear every window of the host; on foreground the
+    // follow-up set_input_focus marks the focused one (if focus is already
+    // here, keep it marked).
+    let x11_for_host: Vec<_> = state
+        .x11_surfaces
+        .iter()
+        .filter(|surface| {
+            surface.alive() && state.x11_surface_host(surface).as_ref() == Some(host_id)
+        })
+        .cloned()
+        .collect();
+    if foreground {
+        let focused = state.seat.get_keyboard().and_then(|k| k.current_focus());
+        for surface in &x11_for_host {
+            let active = matches!(
+                focused.as_ref(),
+                Some(TawcKeyboardFocus::X11(focused)) if focused == surface
+            );
+            let _ = surface.set_activated(active);
+        }
+    } else {
+        for surface in &x11_for_host {
+            let _ = surface.set_activated(false);
+        }
+    }
+
     if let Some(host) = state.hosts.get_mut(host_id) {
         host.foreground = foreground;
     }

@@ -695,10 +695,16 @@ pub fn inject_pointer_move() -> io::Result<Output> {
 }
 
 /// Click `button` (`primary`, `secondary`, `tertiary`, `back`, `forward`) at
-/// the normalized point. Injects Android's full mouse click shape, the
-/// synthesized hover exit/enter around it included.
+/// the normalized point. Injects Android's sole-click shape (DOWN/UP with
+/// the button mask, plus the synthesized hover exit/enter around it).
 pub fn inject_pointer_click(button: &str) -> io::Result<Output> {
     inject_pointer_inner(&[("kind", "button"), ("button", button)])
+}
+
+/// Press and release `button` while another button is held: Android's
+/// chording shape (`ACTION_BUTTON_PRESS`/`RELEASE` only, no DOWN/UP).
+pub fn inject_pointer_chord(button: &str) -> io::Result<Output> {
+    inject_pointer_inner(&[("kind", "button-chord"), ("button", button)])
 }
 
 /// Turn the wheel by `detents` at the normalized point. Positive is Android's

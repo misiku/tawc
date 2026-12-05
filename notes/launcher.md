@@ -72,7 +72,10 @@ screen"), plus pinned shortcuts.
    run as root without it and ignore `ELECTRON_DISABLE_SANDBOX`. If the
    entry's Exec explicitly selects X11 ozone (`--ozone-platform=x11`),
    it also appends `--force-device-scale-factor=<Settings GUI scale>`
-   so X11 Chromium renders at the same DPR as Wayland clients.
+   so X11 Chromium renders at the same DPR as Wayland clients, and
+   `--disable-high-precision-scrolling` because Chromium's XInput2
+   smooth-scroll path does not produce wheel events under Xwayland (its
+   XInput1 path consumes Xwayland's core wheel buttons).
    `UserRootfsSession` holds a session reason while the process lives.
    The pane clears the query and drops the IME (a 500 ms debounce stops
    a hardware Enter's key event + editor action double-launching); the

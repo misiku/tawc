@@ -68,7 +68,23 @@ pub fn ensure_tawc_dri_test() -> io::Result<String> {
 /// `x11-debug-app` — Xlib protocol test driver.
 pub fn ensure_x11_debug_app() -> io::Result<String> {
     static BIN: OnceLock<io::Result<String>> = OnceLock::new();
-    memoized(&BIN, || check_rootfs_app("x11-debug-app"))
+    memoized(&BIN, || {
+        let bin = check_rootfs_app("x11-debug-app")?;
+        let probe = format!("grep -a -q 'X11_AUX' {bin} && echo OK || echo STALE");
+        let output = adb::rootfs_run(&probe)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if stdout.lines().any(|l| l.trim() == "OK") {
+            return Ok(bin);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "{bin} is stale and does not include the newest scene modes. Run \
+                 `scripts/run-integration-tests.sh` so the changed test app \
+                 is rebuilt and deployed."
+            ),
+        ))
+    })
 }
 
 /// `eglx11-test` — EGL-on-X11 driver test exercising the libhybris

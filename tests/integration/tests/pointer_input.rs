@@ -496,6 +496,29 @@ fn test_pointer_buttons_map_to_evdev_codes() {
     });
 }
 
+/// A non-primary button pressed while another is held arrives as
+/// ACTION_BUTTON_PRESS/RELEASE (no DOWN/UP); it must reach the client through
+/// the same mask diff.
+#[test]
+fn test_button_press_release_chord_maps_to_evdev() {
+    tawc_integration::helpers::test_init();
+    with_wayland_touch(|app| {
+        let before = settle_pointer_in_window(app);
+        adb::inject_pointer_chord("secondary")
+            .unwrap_or_else(|e| panic!("chord secondary: {e}"));
+        app.wait_for_tag_count("POINTER_BUTTON", before.button + 2, TIMEOUT)
+            .expect("chord press/release");
+        let seen: Vec<(u32, u32)> = buttons(app)
+            .into_iter()
+            .rev()
+            .take(2)
+            .rev()
+            .map(|b| (b.button, b.state))
+            .collect();
+        assert_eq!(seen, vec![(BTN_RIGHT, PRESSED), (BTN_RIGHT, RELEASED)]);
+    });
+}
+
 /// A mouse Back click must not also run the Android Back policy. Android
 /// raises `KEYCODE_BACK` alongside `BUTTON_BACK`; if the view let it through,
 /// the compositor would send Escape (or dismiss a popup) on top of BTN_SIDE.

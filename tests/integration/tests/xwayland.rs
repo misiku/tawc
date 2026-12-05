@@ -1099,3 +1099,256 @@ fn test_xwayland_client_scale_and_dpi() {
         .expect("x11-debug-app crashed or failed to stop cleanly");
     assert_compositor_clean();
 }
+
+// ---------------------------------------------------------------------------
+// X11 keyboard/pointer focus
+// ---------------------------------------------------------------------------
+
+/// Host id of a test window from the raw `host_windows` payload
+/// (`id:count,...`).
+fn x11_host_id(state: &compositor::CompositorState) -> Option<String> {
+    state.host_windows.split(',').find_map(|entry| {
+        let (id, count) = entry.rsplit_once(':')?;
+        (count.parse::<u32>().ok()? > 0).then(|| id.to_string())
+    })
+}
+
+/// Start `x11-debug-app <mode>` and bring its Activity to the foreground.
+/// Input injection targets the focused Activity, so this must settle before
+/// any key/pointer event is sent.
+fn start_x11_app(mode: &str) -> (DebugApp, String) {
+    let bin = rootfs::ensure_x11_debug_app().expect("build x11-debug-app");
+    let app = DebugApp::start(SHM_BACKEND, &bin, mode, "DISPLAY=:0")
+        .unwrap_or_else(|e| panic!("start x11-debug-app {mode}: {e}"));
+    app.wait_ready()
+        .expect("x11-debug-app did not map its X11 window");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+        if let Some(host) = x11_host_id(&state) {
+            // The Activity may not exist yet (spawn_activity_from_native runs
+            // just after host association); retry until it is live.
+            if let Ok(output) = adb::focus_activity(&host) {
+                if output.status.success() {
+                    return (app, host);
+                }
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "X11 window never got a focusable host: {state:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn start_x11_input_app() -> (DebugApp, String) {
+    start_x11_app("input")
+}
+
+/// The XWM must take X input focus (and mark `_NET_WM_STATE_FOCUSED`) for
+/// an X11 window on the foreground host. Before the focus-target fix the
+/// X server stayed at PointerRoot and no keys reached X11 clients.
+#[test]
+fn test_x11_client_takes_x_focus_and_activation() {
+    tawc_integration::helpers::test_init();
+    let (mut app, _host) = start_x11_input_app();
+    app.wait_for_tag_value("X11_FOCUS", "in=1", TIMEOUT)
+        .expect("X11 window did not receive X input focus");
+    app.wait_for_tag_value("X11_FOCUSED", "yes", TIMEOUT)
+        .expect("X11 window did not get _NET_WM_STATE_FOCUSED");
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+#[test]
+fn test_x11_client_receives_hardware_key() {
+    tawc_integration::helpers::test_init();
+    let (mut app, _host) = start_x11_input_app();
+    app.wait_for_tag_value("X11_FOCUS", "in=1", TIMEOUT)
+        .expect("X11 window did not receive X input focus");
+
+    assert_broker_ok(
+        adb::hardware_key_press(adb::KEYCODE_A).expect("hardware-key press"),
+        "hardware-key",
+    );
+    let key = app
+        .wait_for("X11_KEY:", TIMEOUT)
+        .expect("X11 client never received the key");
+    assert!(key.contains("keysym=a"), "unexpected keysym: {key}");
+    assert!(key.contains("keycode=38"), "unexpected X keycode: {key}");
+    assert!(key.contains("state=press"), "expected a press: {key}");
+
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+#[test]
+fn test_x11_client_receives_pointer_click() {
+    tawc_integration::helpers::test_init();
+    let (mut app, _host) = start_x11_input_app();
+    app.wait_for_tag_value("X11_FOCUS", "in=1", TIMEOUT)
+        .expect("X11 window did not receive X input focus");
+
+    let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+    adb::inject_pointer_move_logical(
+        state.output_logical_w as f32 / 2.0,
+        state.output_logical_h as f32 / 2.0,
+    )
+    .expect("inject-pointer move");
+    assert_broker_ok(
+        adb::inject_pointer_click("primary").expect("inject-pointer click"),
+        "inject-pointer",
+    );
+    let button = app
+        .wait_for("X11_BUTTON:", TIMEOUT)
+        .expect("X11 client never received the pointer click");
+    assert!(button.contains("button=1"), "expected left button: {button}");
+    assert!(button.contains("state=press"), "expected a press: {button}");
+
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+#[test]
+fn test_x11_client_receives_secondary_click() {
+    tawc_integration::helpers::test_init();
+    let (mut app, _host) = start_x11_input_app();
+    app.wait_for_tag_value("X11_FOCUS", "in=1", TIMEOUT)
+        .expect("X11 window did not receive X input focus");
+
+    let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+    adb::inject_pointer_move_logical(
+        state.output_logical_w as f32 / 2.0,
+        state.output_logical_h as f32 / 2.0,
+    )
+    .expect("inject-pointer move");
+    assert_broker_ok(
+        adb::inject_pointer_click("secondary").expect("inject-pointer secondary"),
+        "inject-pointer",
+    );
+    let button = app
+        .wait_for("X11_BUTTON:", TIMEOUT)
+        .expect("X11 client never received the secondary click");
+    assert!(button.contains("button=3"), "expected right button: {button}");
+    assert!(button.contains("state=press"), "expected a press: {button}");
+
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+#[test]
+fn test_x11_client_receives_wheel() {
+    tawc_integration::helpers::test_init();
+    let (mut app, _host) = start_x11_input_app();
+    app.wait_for_tag_value("X11_FOCUS", "in=1", TIMEOUT)
+        .expect("X11 window did not receive X input focus");
+
+    let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+    adb::inject_pointer_move_logical(
+        state.output_logical_w as f32 / 2.0,
+        state.output_logical_h as f32 / 2.0,
+    )
+    .expect("inject-pointer move");
+    assert_broker_ok(
+        adb::inject_pointer_scroll(1.0).expect("inject-pointer scroll"),
+        "inject-pointer",
+    );
+    let button = app
+        .wait_for("X11_BUTTON:", TIMEOUT)
+        .expect("X11 client never received the wheel click");
+    assert!(
+        button.contains("button=4") || button.contains("button=5"),
+        "expected a wheel button: {button}"
+    );
+    assert!(button.contains("state=press"), "expected a press: {button}");
+
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// X11 tooltips/menus (override-redirect or EWMH auxiliary types) must ride
+/// the parent window's host and never spawn a second Activity/recents card.
+#[test]
+fn test_x11_aux_windows_join_parent_host() {
+    tawc_integration::helpers::test_init();
+    let (mut app, host) = start_x11_app("aux");
+    app.wait_for_tag_value("X11_AUX", "override", TIMEOUT)
+        .expect("override-redirect aux window did not map");
+    app.wait_for_tag_value("X11_AUX", "tooltip", TIMEOUT)
+        .expect("tooltip-typed aux window did not map");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+        if state.hosts == 1
+            && state.host_windows(&host) == Some(3)
+            && state.x11_surfaces_with_host >= 3
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "aux windows did not join the parent host: {state:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // A transient spawn/focus steal would show up as host/focus churn even
+    // if it finished between two slower polls.
+    for _ in 0..10 {
+        let state = compositor::query_state(TIMEOUT).expect("query compositor state");
+        assert_eq!(state.hosts, 1, "aux window spawned a host: {state:?}");
+        assert_eq!(state.host_windows(&host), Some(3));
+        assert_eq!(
+            adb::focused_activity_id().expect("focused activity"),
+            host,
+            "aux window stole Activity focus",
+        );
+        assert_eq!(
+            app.payloads_with_tag("X11_FOCUS").last().map(String::as_str),
+            Some("in=1"),
+            "aux window stole X keyboard focus",
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// Touch taps reach X11 clients when pointer emulation is Full (the default
+/// Hover deliberately moves without clicking).
+#[test]
+fn test_x11_touch_full_emulation_clicks() {
+    tawc_integration::helpers::test_init();
+    assert_broker_ok(
+        adb::set_pointer_emulation("full").expect("set pointer emulation"),
+        "set-pointer-emulation",
+    );
+    let (mut app, _host) = start_x11_input_app();
+    app.wait_for_tag_value("X11_FOCUS", "in=1", TIMEOUT)
+        .expect("X11 window did not receive X input focus");
+
+    assert_broker_ok(adb::inject_touch("tap").expect("inject-touch"), "inject-touch");
+    let button = app
+        .wait_for("X11_BUTTON:", TIMEOUT)
+        .expect("X11 client never received the touch click");
+    assert!(button.contains("button=1"), "expected left button: {button}");
+    assert!(button.contains("state=press"), "expected a press: {button}");
+
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_broker_ok(
+        adb::set_pointer_emulation("hover").expect("restore pointer emulation"),
+        "set-pointer-emulation",
+    );
+    assert_compositor_clean();
+}

@@ -460,7 +460,8 @@ internal object InputActions {
      * rather than calling the native trampoline.
      */
     private object InjectPointerAction : BrokerAction {
-        private val KINDS = setOf("move", "button", "scroll", "hscroll", "hover-exit")
+        private val KINDS =
+            setOf("move", "button", "button-chord", "scroll", "hscroll", "hover-exit")
 
         override fun run(args: Map<String, String>, ctx: ActionContext): Int {
             val kind = args["kind"]

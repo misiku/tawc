@@ -234,10 +234,21 @@ object EntryLauncher {
         } else {
             ""
         }
+        // Chromium's XInput2 smooth-scroll path does not scroll under
+        // Xwayland (wheel valuators reach it, but no DOM wheel event);
+        // its XInput1 path consumes the core wheel buttons Xwayland already
+        // emits for legacy clients.
+        val legacyScroll = if (wantsX11 &&
+            !exec.contains("disable-high-precision-scrolling")
+        ) {
+            " --disable-high-precision-scrolling"
+        } else {
+            ""
+        }
         val probe = "_tawc_ns=; if _p=$(command -v -- ${Sh.quote(argv0)}) && " +
             "_p=$(readlink -f -- \"\$_p\") && " +
             "{ [ -e \"\${_p%/*}/$pak\" ] || [ -e \"/usr/lib/\${_p##*/}/$pak\" ]; }; " +
-            "then _tawc_ns=\"--no-sandbox$forceDpr\"; fi; "
+            "then _tawc_ns=\"--no-sandbox$forceDpr$legacyScroll\"; fi; "
         return "$env$probe$exec \$_tawc_ns $tail"
     }
 

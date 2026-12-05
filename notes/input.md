@@ -128,8 +128,10 @@ Android's fall-through to generic motion.
 
 **Buttons.** Android reports a button *bitmask*, not per-button actions, so
 presses and releases come from diffing `MotionEvent.buttonState` against the
-previous value; `ACTION_BUTTON_PRESS`/`RELEASE` are ignored because the diff
-already covers them. `BUTTON_PRIMARY`/`SECONDARY`/`TERTIARY`/`BACK`/`FORWARD`
+previous value. A sole click of any button arrives as
+`ACTION_DOWN`/`ACTION_UP` with the mask set; a button pressed while another
+is already held arrives only as `ACTION_BUTTON_PRESS`/`RELEASE`, which feed
+the same diff (an already-delivered press is a no-op). `BUTTON_PRIMARY`/`SECONDARY`/`TERTIARY`/`BACK`/`FORWARD`
 map to evdev `BTN_LEFT` 0x110, `BTN_RIGHT` 0x111, `BTN_MIDDLE` 0x112,
 `BTN_SIDE` 0x113, `BTN_EXTRA` 0x114. A mouse side button also raises
 `KEYCODE_BACK`/`KEYCODE_FORWARD`; `TawcSurfaceView` swallows those so the
@@ -144,9 +146,19 @@ clients are tuned against — deliberately *not*
 `ViewConfiguration.getScaledVerticalScrollFactor()`, which is density-scaled
 physical pixels and would make scroll distance depend on the phone). Smithay
 sends `axis_value120` to `wl_pointer` v8+ clients and accumulates
-`axis_discrete` for older ones itself. No "natural scrolling" inversion is
-applied — that is the client's business. A touchpad (the `InputDevice` also
-reports `SOURCE_TOUCHPAD`) uses `axis_source = finger` and gets an `axis_stop`
+`axis_discrete` for older ones itself. Xwayland turns the axis into XInput2
+scroll valuators and the X server synthesizes core wheel buttons 4/5/6/7 for
+legacy clients; `tests/integration/tests/xwayland.rs` covers the X11 path
+(core `X11_BUTTON` for wheel/right-click) as well as the Wayland one.
+X11 Chromium's XInput2 smooth-scroll path does not produce DOM wheel events
+under Xwayland (the valuator motion and emulated buttons reach it, verified
+with an XI2 probe; Wayland Chromium and core X11 clients scroll fine). The
+launcher therefore appends `--disable-high-precision-scrolling` to
+Chromium-family entries that explicitly select X11 ozone, which makes it use
+the XInput1/core path: Xwayland already emits one core button 4/5/6/7 per
+detent for legacy clients. Wayland Chromium is untouched. No
+"natural scrolling" inversion is applied — that is the client's business. A
+touchpad (the `InputDevice` also reports `SOURCE_TOUCHPAD`) uses `axis_source = finger` and gets an `axis_stop`
 frame after a short idle gap, which is what makes GTK's kinetic scrolling
 settle.
 
@@ -236,9 +248,14 @@ Deliberately out of scope so far, in rough order of usefulness:
   selections only.
 - `pointer_gestures` (pinch/swipe) from Android touchpad gestures.
 - Xwayland move/resize grabs, still stubbed with an explicit "we don't have an
-  X11-aware seat path yet" (`compositor/src/xwayland.rs`). X11 clients get
-  pointer events for free through Xwayland's own seat binding; only the
-  WM-side grabs need work.
+  X11-aware seat path yet" (`compositor/src/xwayland.rs`). Pointer motion and
+  buttons do reach X11 clients through Xwayland's `wl_pointer` binding, but
+  keyboard input additionally needs the XWM to take ICCCM focus — see
+  "X11 focus and activation" below.
+- Per-window pointer-emulation overrides for X11 windows launched outside the
+  launcher: the X11 client's Wayland credentials are Xwayland's, so
+  `pointer_emulation_for` resolves `_NET_WM_PID` to the app's launch session
+  first. Without a matching session the global mode applies.
 - A real `zwp_tablet_v2` path for stylus input, which stays on `wl_touch`.
 
 Open question carried over from the design: whether removing the seat's
@@ -315,6 +332,34 @@ keep its normal handling.
 The `hardware-key` broker action calls the Activity directly and skips the
 IME stage; `text_input::test_injected_keys_bypass_ime` uses
 `input keyevent` to go through real dispatch with the device's IME.
+
+## X11 focus and activation
+
+Xwayland forwards its `wl_keyboard`/`wl_pointer` input into the X server, but
+the X server still needs a focused window: Xwayland never calls
+`XSetInputFocus` itself. TAWC's seat used to focus a plain `WlSurface`, so
+Smithay never invoked `X11Surface`'s `KeyboardTarget` and X11 clients (notably
+Chromium under X11 ozone) received keys only while the X pointer happened to
+be over them.
+
+`compositor/src/compositor.rs` now has `TawcKeyboardFocus::{
+Wayland(WlSurface), X11(X11Surface) }` as the seat's `KeyboardFocus`. The X11
+variant delegates to `X11Surface`, which issues `XSetInputFocus` +
+`WM_TAKE_FOCUS` on enter and clears focus on leave. TAWC also:
+
+- mirrors `_NET_WM_STATE_FOCUSED` on the focused X11 window and clears it on
+  the rest (override-redirect and EWMH auxiliary windows never take focus);
+- honors `_NET_ACTIVE_WINDOW` (`XwmHandler::active_window_request`) only for
+  the foreground host, so background Chromium/other X11 apps cannot steal
+  focus;
+- re-derives focus after the X11Surface ↔ wl_surface association, closing the
+  startup race where `FocusChanged` arrives before the window is bound.
+
+Pointer/touch focus stays `WlSurface` (Xwayland's binding already delivers
+`wl_pointer`/`wl_touch`). Touch taps only click in `Full` pointer emulation;
+the default `Hover` moves the pointer without a button, for X11 and Wayland
+alike. The soft keyboard remains Wayland-only: text arrives through
+`text-input-v3`, which Xwayland does not bind, and there is no XIM server.
 
 ## Android Back Button
 

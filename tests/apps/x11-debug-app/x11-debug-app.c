@@ -483,6 +483,208 @@ static int cmd_dpi(struct x11_app *app, int argc, char **argv)
     return 0;
 }
 
+static void input_emit(const char *tag, const char *value)
+{
+    debug_emit(tag, value);
+    /* Launcher-launched tests cannot capture stdout; mirror to a file. */
+    const char *path = getenv("TAWC_X11_INPUT_LOG");
+    if (!path || !path[0])
+        return;
+    FILE *f = fopen(path, "a");
+    if (!f)
+        return;
+    fprintf(f, "TAWC_DEBUG:%s", tag);
+    if (value && value[0])
+        fprintf(f, ":%s", value);
+    fputc('\n', f);
+    fclose(f);
+}
+
+static int window_is_focused(struct x11_app *app)
+{
+    Window focus;
+    int revert;
+    XGetInputFocus(app->dpy, &focus, &revert);
+    return focus == app->win;
+}
+
+static int has_net_wm_state_focused(struct x11_app *app)
+{
+    Display *dpy = app->dpy;
+    Atom state = atom(dpy, "_NET_WM_STATE");
+    Atom focused = atom(dpy, "_NET_WM_STATE_FOCUSED");
+    Atom type;
+    int format;
+    unsigned long n = 0, after = 0;
+    unsigned char *data = NULL;
+    int found = 0;
+
+    if (XGetWindowProperty(dpy, app->win, state, 0, 64, False, XA_ATOM, &type,
+                           &format, &n, &after, &data) == Success && data) {
+        Atom *atoms = (Atom *)data;
+        for (unsigned long i = 0; i < n; i++)
+            if (atoms[i] == focused)
+                found = 1;
+        XFree(data);
+    }
+    return found;
+}
+
+static void emit_focus_state(struct x11_app *app)
+{
+    char buf[64];
+    snprintf(buf, sizeof(buf), "in=%d", window_is_focused(app));
+    input_emit("X11_FOCUS", buf);
+    input_emit("X11_FOCUSED", has_net_wm_state_focused(app) ? "yes" : "no");
+}
+
+/* Reports keyboard/pointer/focus events so integration tests can prove
+ * X11 clients receive them. */
+static int cmd_input(struct x11_app *app, int argc, char **argv)
+{
+    (void)argv;
+    if (argc != 0)
+        fatal("input takes no arguments");
+
+    Display *dpy = app->dpy;
+    XSelectInput(dpy, app->win,
+                 StructureNotifyMask | PropertyChangeMask | ExposureMask |
+                     KeyPressMask | KeyReleaseMask | ButtonPressMask |
+                     ButtonReleaseMask | PointerMotionMask | EnterWindowMask |
+                     LeaveWindowMask | FocusChangeMask);
+    XFlush(dpy);
+    emit_focus_state(app);
+
+    while (running) {
+        XEvent ev;
+        char buf[160];
+        if (!wait_x_event(dpy, &ev, 250))
+            continue;
+        switch (ev.type) {
+        case Expose:
+            if (ev.xexpose.window == app->win)
+                draw_window(app);
+            break;
+        case KeyPress:
+        case KeyRelease: {
+            const char *name =
+                XKeysymToString(XLookupKeysym(&ev.xkey, 0));
+            snprintf(buf, sizeof(buf), "keysym=%s,keycode=%u,state=%s",
+                     name ? name : "?", ev.xkey.keycode,
+                     ev.type == KeyPress ? "press" : "release");
+            input_emit("X11_KEY", buf);
+            break;
+        }
+        case ButtonPress:
+        case ButtonRelease:
+            snprintf(buf, sizeof(buf), "button=%u,state=%s,x=%d,y=%d",
+                     ev.xbutton.button,
+                     ev.type == ButtonPress ? "press" : "release",
+                     ev.xbutton.x, ev.xbutton.y);
+            input_emit("X11_BUTTON", buf);
+            break;
+        case MotionNotify:
+            snprintf(buf, sizeof(buf), "x=%d,y=%d", ev.xmotion.x,
+                     ev.xmotion.y);
+            input_emit("X11_MOTION", buf);
+            break;
+        case EnterNotify:
+            snprintf(buf, sizeof(buf), "x=%d,y=%d", ev.xcrossing.x,
+                     ev.xcrossing.y);
+            input_emit("X11_ENTER", buf);
+            break;
+        case FocusIn:
+        case FocusOut:
+            emit_focus_state(app);
+            break;
+        case PropertyNotify:
+            if (ev.xproperty.atom == atom(dpy, "_NET_WM_STATE"))
+                emit_focus_state(app);
+            break;
+        }
+    }
+    return 0;
+}
+
+static Window create_aux_window(Display *dpy, int x, int y, int w, int h,
+                                Bool override, Atom type, const char *name)
+{
+    int screen = DefaultScreen(dpy);
+    XSetWindowAttributes attrs = {
+        .override_redirect = override,
+        .background_pixel = WhitePixel(dpy, screen),
+        .event_mask = ExposureMask | StructureNotifyMask | FocusChangeMask,
+    };
+    Window win = XCreateWindow(
+        dpy, RootWindow(dpy, screen), x, y, w, h, 0, CopyFromParent,
+        InputOutput, CopyFromParent,
+        CWOverrideRedirect | CWBackPixel | CWEventMask, &attrs);
+    XStoreName(dpy, win, name);
+    long pid = (long)getpid();
+    XChangeProperty(dpy, win, atom(dpy, "_NET_WM_PID"), XA_CARDINAL, 32,
+                    PropModeReplace, (unsigned char *)&pid, 1);
+    if (type != None) {
+        XChangeProperty(dpy, win, atom(dpy, "_NET_WM_WINDOW_TYPE"), XA_ATOM,
+                        32, PropModeReplace, (unsigned char *)&type, 1);
+    }
+    XMapWindow(dpy, win);
+    XClearWindow(dpy, win);
+    XFlush(dpy);
+    return win;
+}
+
+/* Creates auxiliary windows that must ride the main window's host and never
+ * spawn an Android task: an override-redirect popup with no transient hint,
+ * and a managed window typed TOOLTIP. */
+static int cmd_aux(struct x11_app *app, int argc, char **argv)
+{
+    (void)argv;
+    if (argc != 0)
+        fatal("aux takes no arguments");
+
+    Display *dpy = app->dpy;
+    Atom tooltip = atom(dpy, "_NET_WM_WINDOW_TYPE_TOOLTIP");
+    create_aux_window(dpy, 40, 60, 180, 80, True, None,
+                      "x11-debug-aux-override");
+    create_aux_window(dpy, 120, 160, 200, 100, False, tooltip,
+                      "x11-debug-aux-tooltip");
+
+    XSelectInput(dpy, app->win, StructureNotifyMask | PropertyChangeMask |
+                                    ExposureMask | FocusChangeMask);
+
+    /* Let both windows paint once so Xwayland commits their wl_surfaces. */
+    for (int i = 0; i < 25; i++) {
+        XEvent ev;
+        while (XPending(dpy)) {
+            XNextEvent(dpy, &ev);
+            if (ev.type == Expose)
+                XClearWindow(dpy, ev.xexpose.window);
+        }
+        usleep(10000);
+    }
+    input_emit("X11_AUX", "override");
+    input_emit("X11_AUX", "tooltip");
+    emit_focus_state(app);
+
+    while (running) {
+        XEvent ev;
+        if (!wait_x_event(dpy, &ev, 250))
+            continue;
+        switch (ev.type) {
+        case Expose:
+            XClearWindow(dpy, ev.xexpose.window);
+            if (ev.xexpose.window == app->win)
+                draw_window(app);
+            break;
+        case FocusIn:
+        case FocusOut:
+            emit_focus_state(app);
+            break;
+        }
+    }
+    return 0;
+}
+
 static char *join_args(int argc, char **argv)
 {
     size_t len = 0;
@@ -503,7 +705,7 @@ static char *join_args(int argc, char **argv)
 int main(int argc, char **argv)
 {
     if (argc < 2)
-        fatal("usage: %s paste-loop|copy <text>|window|dpi", argv[0]);
+        fatal("usage: %s paste-loop|copy <text>|window|dpi|input|aux", argv[0]);
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -513,6 +715,8 @@ int main(int argc, char **argv)
         { "copy", "copy <text>", cmd_copy },
         { "window", "window", cmd_window },
         { "dpi", "dpi", cmd_dpi },
+        { "input", "input", cmd_input },
+        { "aux", "aux", cmd_aux },
     };
     const struct command *cmd = NULL;
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
