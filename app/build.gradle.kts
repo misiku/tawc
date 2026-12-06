@@ -561,6 +561,8 @@ tawcAbis.forEach { abi ->
             // Pin bumps in deps/deps.list must invalidate the cache.
             inputs.file("$tawcRoot/deps/deps.list")
             inputs.file("$tawcRoot/scripts/lib/deps.sh")
+            // Patch edits must rebuild even without a pin bump.
+            inputs.dir("$tawcRoot/deps/proot-patches")
             inputs.property("depTreeState", depTreeState("proot"))
             outputs.files(prootBin, prootLoader)
         }

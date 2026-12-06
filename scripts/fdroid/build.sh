@@ -179,6 +179,7 @@ OUT="$REPO/app/build/outputs/apk/release/me.phie.tawc_$VERSION-unsigned.apk"
 mkdir -p "$(dirname "$OUT")"
 fdroid_vm_ssh "cat ~/fdroiddata/unsigned/me.phie.tawc_$VERSION.apk" > "$OUT"
 [ -s "$OUT" ] || { rm -f "$OUT"; echo "no unsigned APK in the VM" >&2; exit 1; }
+"$REPO/scripts/check-release-apk-contents.sh" "$OUT"
 if [ "$MODE" = release ]; then
     echo "==> unsigned APK: ${OUT#"$REPO"/}"
     echo "    sign it with: scripts/build-release-apk.sh --apk <that file>"
