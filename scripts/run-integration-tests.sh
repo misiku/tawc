@@ -111,6 +111,7 @@ set_required_packages() {
                 gtk3 gtk3-demos gtk4-demos firefox supertuxkart lxterminal
                 mesa-utils weston vulkan-tools
                 xorg-xclock wl-clipboard
+                fcitx5 fcitx5-chinese-addons dbus
                 mesa-demos python
             )
             PACKAGE_CHECK_CMD="pacman -Q ${REQUIRED_PKGS[*]} >/dev/null 2>&1"
@@ -122,6 +123,7 @@ set_required_packages() {
                 gtk+3 gtk+3-demo gtk4-demo firefox supertuxkart lxterminal
                 glxinfo weston Vulkan-Tools python3
                 xclock wl-clipboard
+                fcitx5 fcitx5-chinese-addons dbus
                 mesa-demos mesa-dri
                 dejavu-fonts-ttf
             )
@@ -134,6 +136,7 @@ set_required_packages() {
                 libgtk-3-0 gtk-3-examples gtk-4-examples firefox supertuxkart lxterminal
                 mesa-utils mesa-utils-extra weston vulkan-tools gstreamer1.0-plugins-base
                 x11-apps dbus-x11 python3 wl-clipboard
+                fcitx5 fcitx5-chinese-addons
                 libgl1-mesa-dri mesa-vulkan-drivers fonts-dejavu-core
             )
             # `dpkg-query -W <pkg>` exits 0 for a merely *known* name (dpkg

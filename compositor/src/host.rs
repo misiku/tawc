@@ -211,6 +211,10 @@ pub enum SurfaceEvent {
     UpdateLaunch { launch_id: ActivityId, sid: Option<i32>, exited: bool },
     /// The launch's splash Activity is gone.
     ReleaseLaunch { launch_id: ActivityId },
+    /// Input toolbar: show the Android soft keyboard for this host.
+    ShowSoftKeyboard { activity_id: ActivityId },
+    /// Input toolbar: treat the next tap on this host as a right click.
+    SetRightClickNext { activity_id: ActivityId, enabled: bool },
     /// Test hook: ask every attached client window to close.
     CloseAllClientsForTest { response: mpsc::Sender<usize> },
 }

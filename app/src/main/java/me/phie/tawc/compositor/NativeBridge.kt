@@ -303,6 +303,13 @@ object NativeBridge {
      *  the modifier has to stay down while the main key is delivered. */
     external fun nativeSendKeyState(keycode: Int, pressed: Boolean)
 
+    /** Input toolbar: ask the compositor to show the Android keyboard for
+     *  this host. */
+    external fun nativeRequestSoftKeyboard(activityId: String)
+
+    /** Input toolbar: treat the next tap on this host as a right click. */
+    external fun nativeSetRightClickNext(activityId: String, enabled: Boolean)
+
     /** Query compositor state on the compositor event loop. */
     external fun nativeQueryState(): String?
 
@@ -379,21 +386,7 @@ object NativeBridge {
     // --- Reverse JNI: Compositor → Android (called from compositor thread) ---
 
     /**
-     * True while an X11 soft-keyboard session is open (set from native).
-     * The SurfaceView then lets hardware keys reach the Android IME
-     * instead of forwarding them to X11 as wl_keyboard events.
-     */
-    @Volatile
-    var x11ImeActive: Boolean = false
-        private set
-
-    @JvmStatic
-    fun onX11ImeActive(active: Boolean) {
-        x11ImeActive = active
-    }
-
-    /**
-     * Called from native when a hardware key arrives for an X11 window:
+     * Called from native when a hardware key arrives for a text target:
      * bring up fcitx5 + the bridge if they are not running yet.
      */
     @JvmStatic

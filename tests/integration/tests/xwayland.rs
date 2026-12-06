@@ -1170,15 +1170,17 @@ fn test_x11_client_receives_hardware_key() {
     app.wait_for_tag_value("X11_FOCUS", "in=1", TIMEOUT)
         .expect("X11 window did not receive X input focus");
 
+    // Right is never consumed by the hardware IME, so this exercises only
+    // the wl_keyboard -> X11 path.
     assert_broker_ok(
-        adb::hardware_key_press(adb::KEYCODE_A).expect("hardware-key press"),
+        adb::hardware_key_press(adb::KEYCODE_DPAD_RIGHT).expect("hardware-key press"),
         "hardware-key",
     );
     let key = app
         .wait_for("X11_KEY:", TIMEOUT)
         .expect("X11 client never received the key");
-    assert!(key.contains("keysym=a"), "unexpected keysym: {key}");
-    assert!(key.contains("keycode=38"), "unexpected X keycode: {key}");
+    assert!(key.contains("keysym=Right"), "unexpected keysym: {key}");
+    assert!(key.contains("keycode=114"), "unexpected X keycode: {key}");
     assert!(key.contains("state=press"), "expected a press: {key}");
 
     app.stop()
@@ -1214,6 +1216,8 @@ fn test_x11_client_receives_pointer_click() {
     assert_compositor_clean();
 }
 
+/// Two-finger tap is client-type agnostic: the X11 window gets a right
+/// click at the first finger and nothing else.
 #[test]
 fn test_x11_client_receives_secondary_click() {
     tawc_integration::helpers::test_init();
@@ -1324,109 +1328,190 @@ fn test_x11_aux_windows_join_parent_host() {
     assert_compositor_clean();
 }
 
-// ---------------------------------------------------------------------------
-// X11 soft keyboard (Android IME -> XTEST)
-// ---------------------------------------------------------------------------
+/// Physical-keyboard pinyin through fcitx reaches an X11 window as XTEST
+/// key events (the same path the Android soft keyboard uses).
+#[test]
+fn test_x11_hardware_ime_commits_cjk() {
+    tawc_integration::helpers::test_init();
+    assert_broker_ok(
+        adb::set_test_fcitx_pinyin(true).expect("enable test pinyin"),
+        "set-test-fcitx-pinyin",
+    );
+    let (mut app, _host) = start_x11_app("text");
+    app.wait_for("X11_XIM:", TIMEOUT)
+        .expect("x11-debug-app text never reported its XIM state");
 
-fn text_center() -> (f32, f32) {
-    let state = compositor::query_state(TIMEOUT).expect("query compositor state");
-    (
-        state.output_logical_w as f32 / 2.0,
-        state.output_logical_h as f32 / 2.0,
-    )
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut committed = false;
+    while Instant::now() < deadline {
+        for keycode in [
+            adb::KEYCODE_N,
+            adb::KEYCODE_I,
+            adb::KEYCODE_H,
+            adb::KEYCODE_A,
+            adb::KEYCODE_O,
+            adb::KEYCODE_SPACE,
+        ] {
+            adb::hardware_key_press(keycode).expect("hardware-key");
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        if app
+            .payloads_with_tag("X11_TEXT")
+            .iter()
+            .any(|payload| payload.contains('你') || payload.contains('好'))
+        {
+            committed = true;
+            break;
+        }
+    }
+
+    assert_broker_ok(
+        adb::set_test_fcitx_pinyin(false).expect("disable test pinyin"),
+        "set-test-fcitx-pinyin",
+    );
+    assert!(
+        committed,
+        "physical pinyin never committed to the X11 client; lines={:?}",
+        app.lines()
+    );
+
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
 }
 
-/// Wait for the IME's input connection and commit `text` through it. A
-/// successful commit proves the X11 session opened the keyboard: without an
-/// active `TawcInputConnection` the broker action fails.
-fn commit_text(app: &DebugApp, text: &str) {
-    adb::wait_for_active_input_connection(TIMEOUT)
-        .expect("TawcInputConnection never became active for the X11 session");
+/// The input toolbar's Keyboard action opens the X11 editing session: Android
+/// IME commits are typed into the focused window with XTEST.
+#[test]
+fn test_x11_toolbar_keyboard_commits() {
+    tawc_integration::helpers::test_init();
+    let (mut app, _host) = start_x11_app("text");
+    app.wait_for("X11_XIM:", TIMEOUT)
+        .expect("x11-debug-app text never reported its XIM state");
+
     assert_broker_ok(
-        adb::ic_commit_text(text).expect("ic-commit-text"),
+        adb::show_soft_keyboard().expect("show soft keyboard"),
+        "show-soft-keyboard",
+    );
+    adb::wait_for_active_input_connection(TIMEOUT)
+        .expect("TawcInputConnection did not become active for the toolbar session");
+
+    assert_broker_ok(
+        adb::ic_commit_text("ta").expect("ic-commit-text"),
         "ic-commit-text",
     );
-    app.wait_for(&format!("X11_TEXT:{text}"), TIMEOUT)
-        .unwrap_or_else(|e| panic!("X11 client did not receive {text:?}: {e}"));
+    for ch in ['t', 'a'] {
+        app.wait_for(&format!("X11_TEXT:{ch}"), TIMEOUT)
+            .unwrap_or_else(|e| panic!("X11 client did not receive {ch:?}: {e}"));
+    }
+
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
 }
 
+/// A toolbar CTRL toggle applies to an X11 IME character commit: the X
+/// client receives a real key event with ControlMask instead of the bare
+/// character being typed with XTEST.
 #[test]
-fn test_x11_soft_keyboard_long_press_commits() {
+fn test_x11_toolbar_modifier_combines_with_ime_text_commit() {
+    tawc_integration::helpers::test_init();
+    let (mut app, _host) = start_x11_input_app();
+    app.wait_for_tag_value("X11_FOCUS", "in=1", TIMEOUT)
+        .expect("X11 window did not receive X input focus");
+
+    assert_broker_ok(
+        adb::show_soft_keyboard().expect("show soft keyboard"),
+        "show-soft-keyboard",
+    );
+    adb::wait_for_active_input_connection(TIMEOUT)
+        .expect("TawcInputConnection did not become active for the toolbar session");
+
+    assert_broker_ok(
+        adb::toggle_input_modifier("ctrl").expect("toggle ctrl"),
+        "toggle-input-modifier",
+    );
+    assert_broker_ok(
+        adb::ic_commit_text("c").expect("ic-commit-text"),
+        "ic-commit-text",
+    );
+
+    // X11_KEY payloads carry the X modifier mask; ControlMask = 4.
+    let deadline = Instant::now() + TIMEOUT;
+    let mut saw_ctrl_c = false;
+    while Instant::now() < deadline {
+        saw_ctrl_c = app.payloads_with_tag("X11_KEY").iter().any(|payload| {
+            payload.contains("keysym=c,")
+                && payload
+                    .rsplit_once("mods=")
+                    .and_then(|(_, mods)| mods.parse::<u32>().ok())
+                    .is_some_and(|mods| mods & 4 != 0)
+        });
+        if saw_ctrl_c {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        saw_ctrl_c,
+        "X11 client never saw Ctrl+c as a modified key; lines={:?}",
+        app.lines()
+    );
+    assert_eq!(
+        adb::input_modifiers().expect("read modifiers"),
+        "-",
+        "the modifier must be consumed by the character"
+    );
+
+    app.stop()
+        .expect("x11-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// The input toolbar's Right click action turns the next tap into a right click
+/// and swallows the touch.
+#[test]
+fn test_x11_toolbar_right_click_next() {
     tawc_integration::helpers::test_init();
     assert_broker_ok(
         adb::set_pointer_emulation("hover").expect("set pointer emulation"),
-        "set-pointer-emulation",
-    );
-    let (app, _host) = start_x11_app("text");
-    app.wait_for("X11_XIM:", TIMEOUT)
-        .expect("x11-debug-app text never reported its XIM state");
-
-    let (x, y) = text_center();
-    assert_broker_ok(
-        adb::inject_touch_long_press_logical(x, y).expect("inject-touch long-press"),
-        "inject-touch",
-    );
-    commit_text(&app, "ta");
-
-    let mut app = app;
-    app.stop()
-        .expect("x11-debug-app crashed or failed to stop cleanly");
-    assert_compositor_clean();
-}
-
-#[test]
-fn test_x11_soft_keyboard_double_tap_full_mode() {
-    tawc_integration::helpers::test_init();
-    assert_broker_ok(
-        adb::set_pointer_emulation("full").expect("set pointer emulation"),
-        "set-pointer-emulation",
-    );
-    let (app, _host) = start_x11_app("text");
-    app.wait_for("X11_XIM:", TIMEOUT)
-        .expect("x11-debug-app text never reported its XIM state");
-
-    let (x, y) = text_center();
-    assert_broker_ok(
-        adb::inject_touch_double_tap_logical(x, y).expect("inject-touch double-tap"),
-        "inject-touch",
-    );
-    commit_text(&app, "tb");
-
-    let mut app = app;
-    app.stop()
-        .expect("x11-debug-app crashed or failed to stop cleanly");
-    assert_broker_ok(
-        adb::set_pointer_emulation("hover").expect("restore pointer emulation"),
-        "set-pointer-emulation",
-    );
-    assert_compositor_clean();
-}
-
-/// Touch taps reach X11 clients when pointer emulation is Full (the default
-/// Hover deliberately moves without clicking).
-#[test]
-fn test_x11_touch_full_emulation_clicks() {
-    tawc_integration::helpers::test_init();
-    assert_broker_ok(
-        adb::set_pointer_emulation("full").expect("set pointer emulation"),
         "set-pointer-emulation",
     );
     let (mut app, _host) = start_x11_input_app();
     app.wait_for_tag_value("X11_FOCUS", "in=1", TIMEOUT)
         .expect("X11 window did not receive X input focus");
 
-    assert_broker_ok(adb::inject_touch("tap").expect("inject-touch"), "inject-touch");
-    let button = app
-        .wait_for("X11_BUTTON:", TIMEOUT)
-        .expect("X11 client never received the touch click");
-    assert!(button.contains("button=1"), "expected left button: {button}");
-    assert!(button.contains("state=press"), "expected a press: {button}");
+    assert_broker_ok(
+        adb::set_right_click_next(true).expect("arm right click"),
+        "set-right-click-next",
+    );
+    adb::inject_touch_logical(200.0, 200.0).expect("inject-touch tap");
+
+    let deadline = Instant::now() + TIMEOUT;
+    let lines = loop {
+        let lines = app.payloads_with_tag("X11_BUTTON");
+        if lines
+            .iter()
+            .any(|p| p.contains("button=3") && p.contains("state=release"))
+        {
+            break lines;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "X11 client never received the armed right click: {lines:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        lines.iter().all(|p| p.contains("button=3")),
+        "the armed tap must not also click the left button: {lines:?}"
+    );
+    assert!(!compositor::query_state(TIMEOUT)
+        .expect("query compositor state")
+        .right_click_next, "the armed flag must be consumed by the tap");
 
     app.stop()
         .expect("x11-debug-app crashed or failed to stop cleanly");
-    assert_broker_ok(
-        adb::set_pointer_emulation("hover").expect("restore pointer emulation"),
-        "set-pointer-emulation",
-    );
     assert_compositor_clean();
 }

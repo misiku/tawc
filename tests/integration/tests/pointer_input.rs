@@ -12,10 +12,12 @@
 //! from a baseline taken after the window is up rather than from zero.
 
 use tawc_integration::adb;
+use tawc_integration::compositor;
 use tawc_integration::debug_app::DebugApp;
 use tawc_integration::helpers::{
-    assert_compositor_clean, start_wayland_debug_popup, start_wayland_debug_subsurface,
-    start_wayland_debug_subsurface_input_empty, start_wayland_debug_touch, TIMEOUT,
+    assert_broker_ok, assert_compositor_clean, focus_current_host, start_wayland_debug_popup,
+    start_wayland_debug_subsurface, start_wayland_debug_subsurface_input_empty,
+    start_wayland_debug_touch, TIMEOUT,
 };
 use tawc_integration::GraphicsBackend;
 
@@ -758,6 +760,50 @@ fn test_state_query_reports_pointer() {
         assert!(
             state.contains("pointer_focus=yes"),
             "expected the pointer to be focused in {state:?}"
+        );
+    });
+}
+
+/// The input toolbar's Right click action turns the next tap into one right click
+/// at the touch point and swallows the touch itself.
+#[test]
+fn test_toolbar_right_click_next_consumes_a_tap() {
+    tawc_integration::helpers::test_init();
+    set_pointer_emulation("hover");
+    with_wayland_touch(|app| {
+        focus_current_host();
+        let before = baseline(app);
+        assert_broker_ok(
+            adb::set_right_click_next(true).expect("arm right click"),
+            "set-right-click-next",
+        );
+
+        adb::inject_touch_logical(200.0, 200.0).expect("tap");
+        app.wait_for_tag_count("POINTER_BUTTON", before.button + 2, TIMEOUT)
+            .expect("right click");
+        let clicks = buttons(app).split_off(before.button);
+        assert_eq!(
+            clicks.iter().map(|b| (b.button, b.state)).collect::<Vec<_>>(),
+            [(BTN_RIGHT, PRESSED), (BTN_RIGHT, RELEASED)]
+        );
+        assert_eq!(
+            app.count_with_tag("TOUCH_DOWN"),
+            before.touch_down,
+            "the armed tap must not also deliver wl_touch"
+        );
+        let last = positions(app, "POINTER_MOTION")
+            .pop()
+            .or_else(|| positions(app, "POINTER_ENTER").pop())
+            .expect("pointer position before the click");
+        assert!(
+            (last.x - 200.0).abs() < 2.0 && (last.y - 200.0).abs() < 2.0,
+            "right click should land at the touch point: {last:?}"
+        );
+        assert!(
+            !compositor::query_state(TIMEOUT)
+                .expect("query compositor state")
+                .right_click_next,
+            "the armed flag must be consumed by the tap"
         );
     });
 }

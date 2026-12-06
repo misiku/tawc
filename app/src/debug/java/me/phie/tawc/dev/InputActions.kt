@@ -8,6 +8,7 @@ import android.view.KeyEvent
 import android.view.inputmethod.CompletionInfo
 import android.view.inputmethod.CorrectionInfo
 import androidx.core.net.toUri
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import me.phie.tawc.AndoBrokers
@@ -18,6 +19,7 @@ import me.phie.tawc.compositor.NativeBridge
 import me.phie.tawc.compositor.RecordingImeOutput
 import me.phie.tawc.compositor.TawcInputConnection
 import me.phie.tawc.install.ChrootMethod
+import me.phie.tawc.install.Installation
 import me.phie.tawc.install.InstallationStore
 import me.phie.tawc.install.Sh
 import me.phie.tawc.ops.LogScreenActivity
@@ -134,6 +136,162 @@ internal object InputActions {
         ActionRegistry.register("clipboard-debug-state", ClipboardDebugStateAction)
         ActionRegistry.register("cleanup-rootfs", CleanupRootfsAction)
         ActionRegistry.register("test-init", TestInitAction)
+        ActionRegistry.register("set-test-fcitx-pinyin", SetTestFcitxPinyinAction)
+        ActionRegistry.register("ime-show-count", ImeShowCountAction)
+        ActionRegistry.register("show-soft-keyboard", ShowSoftKeyboardAction)
+        ActionRegistry.register("set-right-click-next", SetRightClickNextAction)
+        ActionRegistry.register("toggle-input-modifier", ToggleInputModifierAction)
+        ActionRegistry.register("get-input-modifiers", GetInputModifiersAction)
+    }
+
+    /** Toolbar keyboard button, through the same Activity entry point.
+     *  Optional `activityId` targets that host explicitly instead of
+     *  whichever Activity happens to be focused. */
+    private object ShowSoftKeyboardAction : BrokerAction {
+        override fun run(args: Map<String, String>, ctx: ActionContext): Int {
+            val target = args["activityId"]
+            if (target == null) {
+                return withFocusedActivity(ctx) { it.requestSoftKeyboardForToolbar() }
+            }
+            val service = NativeBridge.serviceRefForDev()
+                ?: return ctx.fail("show-soft-keyboard: no CompositorService running")
+            var ok = false
+            val ran = onMainBlocking {
+                val activity = service.getActivity(target)
+                if (activity != null) {
+                    activity.requestSoftKeyboardForToolbar()
+                    ok = true
+                }
+            }
+            if (!ran) return ctx.fail("show-soft-keyboard: main loop did not run within 5s")
+            return if (ok) 0 else ctx.fail("show-soft-keyboard: no live Activity for $target")
+        }
+    }
+
+    /** Toolbar right-click button: arm/disarm "next tap is a right click". */
+    private object SetRightClickNextAction : BrokerAction {
+        override fun run(args: Map<String, String>, ctx: ActionContext): Int {
+            val raw = args["enabled"]?.lowercase()
+                ?: return ctx.fail("set-right-click-next: --arg enabled=true|false required")
+            val enabled = when (raw) {
+                "1", "true" -> true
+                "0", "false" -> false
+                else -> return ctx.fail("set-right-click-next: enabled must be true or false")
+            }
+            return withFocusedActivity(ctx) { it.setRightClickNextForToolbar(enabled) }
+        }
+    }
+
+    /** Toolbar combo modifier button (CTRL/ALT/SHIFT), one-shot. */
+    private object ToggleInputModifierAction : BrokerAction {
+        override fun run(args: Map<String, String>, ctx: ActionContext): Int {
+            val mod = when (args["modifier"]?.lowercase()) {
+                "ctrl" -> me.phie.tawc.compositor.InputModifiers.Mod.CTRL
+                "alt" -> me.phie.tawc.compositor.InputModifiers.Mod.ALT
+                "shift" -> me.phie.tawc.compositor.InputModifiers.Mod.SHIFT
+                else -> return ctx.fail("toggle-input-modifier: --arg modifier=ctrl|alt|shift required")
+            }
+            me.phie.tawc.compositor.InputModifiers.toggle(mod)
+            ctx.out(describeInputModifiers())
+            return 0
+        }
+    }
+
+    /** Read the active toolbar modifiers. */
+    private object GetInputModifiersAction : BrokerAction {
+        override fun run(args: Map<String, String>, ctx: ActionContext): Int {
+            ctx.out(describeInputModifiers())
+            return 0
+        }
+    }
+
+    private fun describeInputModifiers(): String {
+        val mods = me.phie.tawc.compositor.InputModifiers
+        return listOf(
+            "ctrl" to me.phie.tawc.compositor.InputModifiers.Mod.CTRL,
+            "alt" to me.phie.tawc.compositor.InputModifiers.Mod.ALT,
+            "shift" to me.phie.tawc.compositor.InputModifiers.Mod.SHIFT,
+        ).filter { mods.isActive(it.second) }
+            .joinToString(",") { it.first }
+            .ifEmpty { "-" }
+    }
+
+    /**
+     * Test-only: install/remove a pinyin fcitx profile in the open install
+     * so the physical-keyboard tests can exercise CJK composition. The
+     * user's own profile is backed up on first enable and restored when
+     * disabled, so running tests never loses a real configuration.
+     */
+    private fun setTestFcitxPinyin(ctx: ActionContext, enabled: Boolean): Int {
+        val store = InstallationStore(ctx.appContext)
+        val ready = store.list().filter { it.state == Installation.State.READY }
+        val id = ready.firstOrNull { it.id == Settings.openDistroId }?.id
+            ?: ready.firstOrNull()?.id
+            ?: return ctx.fail("set-test-fcitx-pinyin: no READY install")
+        val dir = File(store.rootfsDir(id), "root/.config/fcitx5")
+        val profile = File(dir, "profile")
+        val backup = File(dir, "profile.tawc-test-backup")
+        if (enabled) {
+            dir.mkdirs()
+            if (!backup.exists() && profile.exists() && !profile.readText().contains(TEST_PROFILE_MARK)) {
+                profile.copyTo(backup, overwrite = true)
+            }
+            profile.writeText(
+                TEST_PROFILE_MARK + "\n" + """
+                [Groups/0]
+                Name=Default
+                Default Layout=us
+                DefaultIM=pinyin
+
+                [Groups/0/Items/0]
+                Name=keyboard-us
+                Layout=
+
+                [Groups/0/Items/1]
+                Name=pinyin
+                Layout=
+
+                [GroupOrder]
+                0=Default
+                """.trimIndent() + "\n",
+            )
+        } else {
+            if (backup.exists()) {
+                backup.copyTo(profile, overwrite = true)
+                backup.delete()
+            } else if (profile.exists() && profile.readText().contains(TEST_PROFILE_MARK)) {
+                profile.delete()
+            }
+        }
+        // Reload fcitx with the new profile on the next hardware key.
+        me.phie.tawc.session.X11Ime.stop()
+        return 0
+    }
+
+    private const val TEST_PROFILE_MARK = "# tawc-test-pinyin"
+
+    private object SetTestFcitxPinyinAction : BrokerAction {
+        override fun run(args: Map<String, String>, ctx: ActionContext): Int {
+            val enabled = args["enabled"]?.lowercase()
+            if (enabled !in setOf("1", "0", "true", "false")) {
+                return ctx.fail("set-test-fcitx-pinyin: --arg enabled=true|false required")
+            }
+            val status = setTestFcitxPinyin(ctx, enabled == "1" || enabled == "true")
+            if (status != 0) return status
+            ctx.out("pinyin=${enabled == "1" || enabled == "true"}")
+            return 0
+        }
+    }
+
+    /** Number of `showSoftInput` calls the test IME output recorded. */
+    private object ImeShowCountAction : BrokerAction {
+        override fun run(args: Map<String, String>, ctx: ActionContext): Int {
+            val recorder = NativeBridge.imeOutput as? RecordingImeOutput
+                ?: return ctx.fail("ime-show-count: not in test mode (run test-init first)")
+            val shows = recorder.calls.count { it is RecordingImeOutput.Call.ShowSoftInput }
+            ctx.out("$shows")
+            return 0
+        }
     }
 
     // -- Helpers ------------------------------------------------------------
@@ -370,13 +528,22 @@ internal object InputActions {
 
     private object IcFinishHiddenComposingAction : BrokerAction {
         override fun run(args: Map<String, String>, ctx: ActionContext): Int {
-            var ok = false
-            val ran = onMainBlocking {
-                val recorder = NativeBridge.imeOutput as? RecordingImeOutput
-                ok = recorder?.finishHiddenComposingTextForDev() == true
+            // The keyboard hide is posted to the main handler by
+            // NativeBridge.onHideKeyboard; let it land before failing.
+            val deadline = SystemClock.uptimeMillis() + 1500
+            while (SystemClock.uptimeMillis() < deadline) {
+                var ok = false
+                val ran = onMainBlocking {
+                    val recorder = NativeBridge.imeOutput as? RecordingImeOutput
+                    ok = recorder?.finishHiddenComposingTextForDev() == true
+                }
+                if (!ran) {
+                    return ctx.fail("main loop did not run ic-finish-hidden-composing within 5s")
+                }
+                if (ok) return 0
+                Thread.sleep(20)
             }
-            if (!ran) return ctx.fail("main loop did not run ic-finish-hidden-composing within 5s")
-            return if (ok) 0 else ctx.fail("ic-finish-hidden-composing: no hidden test InputConnection")
+            return ctx.fail("ic-finish-hidden-composing: no hidden test InputConnection")
         }
     }
 
@@ -434,11 +601,10 @@ internal object InputActions {
      */
     private object InjectTouchAction : BrokerAction {
         override fun run(args: Map<String, String>, ctx: ActionContext): Int {
-            val kind = args["kind"] ?: return ctx.fail("inject-touch: --arg kind=tap|press|release|tap-logical|tap-outside-popup|tap-menu-a|tap-menu-b|drag|drag-logical|multitouch required")
+            val kind = args["kind"] ?: return ctx.fail("inject-touch: --arg kind=... required (tap, press, release, tap-logical, tap-outside-popup, tap-menu-a, tap-menu-b, drag, drag-logical, multitouch)")
             if (kind !in setOf(
-                    "tap", "press", "release", "tap-logical", "long-press-logical",
-                    "double-tap-logical", "tap-outside-popup", "tap-menu-a", "tap-menu-b",
-                    "drag", "drag-logical", "multitouch",
+                    "tap", "press", "release", "tap-logical", "tap-outside-popup",
+                    "tap-menu-a", "tap-menu-b", "drag", "drag-logical", "multitouch",
                 )
             ) {
                 return ctx.fail("inject-touch: unknown kind '$kind'")
@@ -721,6 +887,8 @@ internal object InputActions {
                 NativeBridge.imeOutput = RecordingImeOutput()
             }
             if (!ran) return ctx.fail("main loop did not run test-init within 5s")
+            // Restore a test pinyin profile a crashed test may have left.
+            setTestFcitxPinyin(ctx, false)
             val closed = NativeBridge.nativeCloseAllClientsForTest()
             if (closed < 0) return ctx.fail("compositor did not process close-all-clients request")
             var killedRootfs = 0

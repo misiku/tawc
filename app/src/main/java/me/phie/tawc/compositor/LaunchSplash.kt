@@ -62,6 +62,8 @@ internal class LaunchSplash(
     /** The overlay still covers the window (Back closes the task). */
     var active = true
         private set
+    /** Called after the splash has fully faded out. */
+    var onHidden: (() -> Unit)? = null
 
     private val light = (activity.resources.configuration.uiMode and
         Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES
@@ -231,7 +233,10 @@ internal class LaunchSplash(
         if (!active) return
         active = false
         setBars(Color.BLACK, false)
-        view.animate().alpha(0f).setDuration(FADE_MS).withEndAction { view.visibility = View.GONE }
+        view.animate().alpha(0f).setDuration(FADE_MS).withEndAction {
+            view.visibility = View.GONE
+            onHidden?.invoke()
+        }
     }
 
     private companion object {

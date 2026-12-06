@@ -35,6 +35,9 @@ pub struct KeyResult {
 
 pub struct X11Ime {
     stream: UnixStream,
+    /// Set when the socket failed (not a timeout): the helper exited or
+    /// the connection was reset. The next key reconnects.
+    dead: bool,
 }
 
 /// Connect to a Linux abstract-namespace Unix socket. Android's std does
@@ -73,7 +76,29 @@ impl X11Ime {
     pub fn connect() -> Option<Self> {
         let stream = connect_abstract(SOCKET_NAME)?;
         stream.set_read_timeout(Some(REPLY_TIMEOUT)).ok()?;
-        Some(Self { stream })
+        Some(Self { stream, dead: false })
+    }
+
+    pub fn is_dead(&self) -> bool {
+        self.dead
+    }
+
+    /// Mirror keyboard-focus state to the helper so fcitx resets its
+    /// composition and hides the candidate window when the text target
+    /// goes away.
+    pub fn set_focus(&mut self, focused: bool) {
+        let _ = self.write_frame(b'G', &[focused as u8]);
+    }
+
+    /// Tell fcitx where the caret is (X root pixels) so it can place the
+    /// candidate window.
+    pub fn cursor_rect(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        let mut payload = [0u8; 16];
+        payload[0..4].copy_from_slice(&x.to_le_bytes());
+        payload[4..8].copy_from_slice(&y.to_le_bytes());
+        payload[8..12].copy_from_slice(&w.to_le_bytes());
+        payload[12..16].copy_from_slice(&h.to_le_bytes());
+        let _ = self.write_frame(b'R', &payload);
     }
 
     /// Send one key event and wait for fcitx's verdict. `None` when the
@@ -135,20 +160,40 @@ impl X11Ime {
         let mut head = [0u8; 5];
         head[0] = ty;
         head[1..5].copy_from_slice(&(payload.len() as u32).to_le_bytes());
-        self.stream.write_all(&head).ok()?;
-        self.stream.write_all(payload).ok()?;
+        if self.stream.write_all(&head).is_err() || self.stream.write_all(payload).is_err() {
+            self.dead = true;
+            return None;
+        }
         Some(())
     }
 
     fn read_frame(&mut self) -> Option<(u8, Vec<u8>)> {
         let mut head = [0u8; 5];
-        self.stream.read_exact(&mut head).ok()?;
+        match self.stream.read_exact(&mut head) {
+            Ok(()) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return None;
+            }
+            Err(_) => {
+                self.dead = true;
+                return None;
+            }
+        }
         let len = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
         if len > 64 * 1024 {
+            self.dead = true;
             return None;
         }
         let mut payload = vec![0u8; len];
-        self.stream.read_exact(&mut payload).ok()?;
+        if self.stream.read_exact(&mut payload).is_err() {
+            self.dead = true;
+            return None;
+        }
         Some((head[0], payload))
     }
 }

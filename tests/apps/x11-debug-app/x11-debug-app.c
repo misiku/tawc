@@ -571,9 +571,11 @@ static int cmd_input(struct x11_app *app, int argc, char **argv)
         case KeyRelease: {
             const char *name =
                 XKeysymToString(XLookupKeysym(&ev.xkey, 0));
-            snprintf(buf, sizeof(buf), "keysym=%s,keycode=%u,state=%s",
+            snprintf(buf, sizeof(buf),
+                     "keysym=%s,keycode=%u,state=%s,mods=%u",
                      name ? name : "?", ev.xkey.keycode,
-                     ev.type == KeyPress ? "press" : "release");
+                     ev.type == KeyPress ? "press" : "release",
+                     ev.xkey.state);
             input_emit("X11_KEY", buf);
             break;
         }
@@ -794,22 +796,26 @@ static int cmd_text(struct x11_app *app, int argc, char **argv)
             }
             // Without an XIM input context there is still a usable path:
             // XTEST-injected text arrives as Unicode keysyms, which we
-            // decode directly. Keeps the soft-keyboard tests independent
-            // of a running XIM server.
+            // decode directly. Keeps the toolbar/soft-keyboard tests
+            // independent of a running XIM server.
             if (n <= 0 && ev.type == KeyPress) {
                 ks = XLookupKeysym(&ev.xkey, 0);
                 n = keysym_to_utf8(ks, text, sizeof(text) - 1);
                 text[n] = 0;
             }
             if (n > 0) {
-                input_emit("X11_TEXT", text);
+                char tbuf[576];
+                snprintf(tbuf, sizeof(tbuf), "%s,mods=%u", text,
+                         ev.xkey.state);
+                input_emit("X11_TEXT", tbuf);
             } else if (ev.type == KeyPress) {
                 char buf[160];
                 const char *name =
                     XKeysymToString(XLookupKeysym(&ev.xkey, 0));
-                snprintf(buf, sizeof(buf), "keysym=%s,state=%s",
+                snprintf(buf, sizeof(buf), "keysym=%s,state=%s,mods=%u",
                          name ? name : "?",
-                         ev.type == KeyPress ? "press" : "release");
+                         ev.type == KeyPress ? "press" : "release",
+                         ev.xkey.state);
                 input_emit("X11_KEY", buf);
             }
         } else if (ev.type == FocusIn || ev.type == FocusOut) {

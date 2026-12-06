@@ -92,7 +92,7 @@
             android:documentLaunchMode="intoExisting"
             android:taskAffinity=""
             android:configChanges="orientation|screenSize|keyboardHidden"
-            android:windowSoftInputMode="stateHidden|adjustResize" />
+            android:windowSoftInputMode="stateHidden|adjustNothing" />
 
         <service
             android:name=".compositor.CompositorService"

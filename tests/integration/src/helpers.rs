@@ -4,6 +4,7 @@
 //! `run-integration-tests.sh` before the test binary starts; tests just
 //! assert it's there.
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -45,24 +46,171 @@ pub fn ensure_wayland_debug_app() -> String {
 }
 
 /// Wait until test-mode input has an active `TawcInputConnection`.
+/// Bring the currently registered host's Activity to the front (some tests
+/// start a client before the launch Activity has gained window focus).
+pub fn focus_current_host() {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Ok(state) = compositor::query_state(TIMEOUT) {
+            // Newest host that actually has a window; stale hosts with
+            // zero windows can linger after their clients close.
+            let host = state
+                .host_windows
+                .split(',')
+                .filter_map(|entry| {
+                    let (host, count) = entry.rsplit_once(':')?;
+                    count.parse::<u32>().ok().filter(|n| *n > 0)?;
+                    Some(host)
+                })
+                .next_back();
+            if let Some(host) = host {
+                if adb::focus_activity(host)
+                    .map(|output| output.status.success())
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+            }
+        }
+        assert!(Instant::now() < deadline, "no host Activity to focus");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Wait until the focused CompositorActivity changes from `previous`
+/// (the app launch is still bringing its Activity forward).
+pub fn wait_for_focused_activity_change(previous: Option<String>, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let current = adb::focused_activity_id().ok();
+        if current.is_some() && current != previous {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "focused Activity never changed from {previous:?}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn host_ids(host_windows: &str) -> HashSet<&str> {
+    host_windows
+        .split(',')
+        .filter_map(|entry| entry.rsplit_once(':').map(|(host, _)| host))
+        .collect()
+}
+
+/// The host id that appeared in `host_windows` since `before` was sampled.
+pub fn new_host_since(before: &str, timeout: Duration) -> String {
+    let before_ids = host_ids(before);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(state) = compositor::query_state(TIMEOUT) {
+            if let Some(host) = host_ids(&state.host_windows)
+                .into_iter()
+                .find(|host| !before_ids.contains(host))
+            {
+                return host.to_string();
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no new host appeared after {before:?}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Focus `host` and request the manual keyboard for it. Targeting the host
+/// explicitly avoids racing the launch transition's focused Activity.
+pub fn wait_for_keyboard_shown_for(host: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        // Do not call focus-activity here: the launch transition already
+        // brings the task forward, and re-focusing flips window focus
+        // (clearing any in-flight composition). If the Activity is not
+        // focused yet the show is replayed on the next focus gain.
+        let _ = adb::show_soft_keyboard_for(host);
+        if adb::wait_for_active_input_connection(Duration::from_millis(300)).is_ok() {
+            thread::sleep(Duration::from_millis(300));
+            if adb::wait_for_active_input_connection(Duration::from_millis(200)).is_ok() {
+                return;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no active TawcInputConnection for host {host}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 pub fn wait_for_keyboard_shown(timeout: Duration) {
-    adb::wait_for_active_input_connection(timeout)
-        .expect("TawcInputConnection did not become active");
+    // The soft keyboard is manual now: request it exactly like the input
+    // toolbar's "Keyboard" button. Retry until an InputConnection actually
+    // exists; the request can race the new Activity gaining focus (the
+    // compositor ignores hosts without client windows).
+    let deadline = Instant::now() + timeout;
+    // Wait for the client to enable text input (and commit its content
+    // type) first: showing earlier would create an InputConnection that
+    // the content-type restart replaces mid-composition.
+    while !compositor::query_state(TIMEOUT)
+        .map(|state| state.text_input_enabled)
+        .unwrap_or(false)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "client never enabled text input"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    loop {
+        let _ = adb::show_soft_keyboard();
+        if adb::wait_for_active_input_connection(Duration::from_millis(300)).is_ok() {
+            // The launch transition can still flicker window focus right
+            // after the first successful show; make sure the connection
+            // survives briefly before returning.
+            thread::sleep(Duration::from_millis(300));
+            if adb::wait_for_active_input_connection(Duration::from_millis(200)).is_ok() {
+                return;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no active TawcInputConnection after repeated soft-keyboard requests"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Start the toolkitless Wayland debug app's text-input mode and wait
 /// until text-input-v3 is enabled. This app uses plain libwayland + SHM and
 /// owns its edit buffer, so it is faster to launch than GTK and gives tests
 /// full control over text/cursor behaviour.
-pub fn start_wayland_debug_text_input(backend: GraphicsBackend, env: &str) -> DebugApp {
+/// Start the text-input app without requesting the soft keyboard. Tests
+/// that exercise the input toolbar use this so the "no automatic keyboard"
+/// behavior stays observable.
+pub fn start_wayland_debug_text_input_manual(backend: GraphicsBackend, env: &str) -> DebugApp {
     let binary = ensure_wayland_debug_app();
     let app = DebugApp::start(backend, &binary, "text-input", env)
         .expect("Failed to start wayland debug app");
     app.wait_ready()
         .expect("Wayland debug app did not become ready");
-    wait_for_keyboard_shown(TIMEOUT);
-    adb::wait_for_active_input_connection(TIMEOUT)
-        .expect("TawcInputConnection did not become active");
+    app
+}
+
+pub fn start_wayland_debug_text_input(backend: GraphicsBackend, env: &str) -> DebugApp {
+    let before_hosts = compositor::query_state(TIMEOUT)
+        .map(|state| state.host_windows)
+        .unwrap_or_default();
+    let binary = ensure_wayland_debug_app();
+    let app = DebugApp::start(backend, &binary, "text-input", env)
+        .expect("Failed to start wayland debug app");
+    app.wait_ready()
+        .expect("Wayland debug app did not become ready");
+    let host = new_host_since(&before_hosts, TIMEOUT);
+    wait_for_keyboard_shown_for(&host, TIMEOUT);
     app
 }
 
@@ -71,14 +219,16 @@ pub fn start_wayland_debug_text_input_no_surrounding(
     backend: GraphicsBackend,
     env: &str,
 ) -> DebugApp {
+    let before_hosts = compositor::query_state(TIMEOUT)
+        .map(|state| state.host_windows)
+        .unwrap_or_default();
     let binary = ensure_wayland_debug_app();
     let app = DebugApp::start(backend, &binary, "text-input-no-surrounding", env)
         .expect("Failed to start surrounding-less wayland debug app");
     app.wait_ready()
         .expect("Surrounding-less wayland debug app did not become ready");
-    wait_for_keyboard_shown(TIMEOUT);
-    adb::wait_for_active_input_connection(TIMEOUT)
-        .expect("TawcInputConnection did not become active");
+    let host = new_host_since(&before_hosts, TIMEOUT);
+    wait_for_keyboard_shown_for(&host, TIMEOUT);
     app
 }
 
@@ -91,14 +241,16 @@ pub fn start_wayland_debug_text_input_echo_preedit(
     backend: GraphicsBackend,
     env: &str,
 ) -> DebugApp {
+    let before_hosts = compositor::query_state(TIMEOUT)
+        .map(|state| state.host_windows)
+        .unwrap_or_default();
     let binary = ensure_wayland_debug_app();
     let app = DebugApp::start(backend, &binary, "text-input-echo-preedit", env)
         .expect("Failed to start echo-preedit wayland debug app");
     app.wait_ready()
         .expect("Echo-preedit wayland debug app did not become ready");
-    wait_for_keyboard_shown(TIMEOUT);
-    adb::wait_for_active_input_connection(TIMEOUT)
-        .expect("TawcInputConnection did not become active");
+    let host = new_host_since(&before_hosts, TIMEOUT);
+    wait_for_keyboard_shown_for(&host, TIMEOUT);
     app
 }
 
@@ -108,14 +260,16 @@ pub fn start_wayland_debug_text_input_stale_newline(
     backend: GraphicsBackend,
     env: &str,
 ) -> DebugApp {
+    let before_hosts = compositor::query_state(TIMEOUT)
+        .map(|state| state.host_windows)
+        .unwrap_or_default();
     let binary = ensure_wayland_debug_app();
     let app = DebugApp::start(backend, &binary, "text-input-stale-newline", env)
         .expect("Failed to start stale-newline wayland debug app");
     app.wait_ready()
         .expect("Stale-newline wayland debug app did not become ready");
-    wait_for_keyboard_shown(TIMEOUT);
-    adb::wait_for_active_input_connection(TIMEOUT)
-        .expect("TawcInputConnection did not become active");
+    let host = new_host_since(&before_hosts, TIMEOUT);
+    wait_for_keyboard_shown_for(&host, TIMEOUT);
     app
 }
 

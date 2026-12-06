@@ -668,22 +668,6 @@ pub fn inject_touch_logical(x: f32, y: f32) -> io::Result<Output> {
     inject_touch_inner(&[("kind", "tap-logical"), ("x", &x), ("y", &y)])
 }
 
-/// Long-press at Wayland logical `(x, y)` on the focused SurfaceView
-/// (the X11 soft-keyboard trigger in Hover/None pointer emulation).
-pub fn inject_touch_long_press_logical(x: f32, y: f32) -> io::Result<Output> {
-    let x = format!("{x:.2}");
-    let y = format!("{y:.2}");
-    inject_touch_inner(&[("kind", "long-press-logical"), ("x", &x), ("y", &y)])
-}
-
-/// Double-tap at Wayland logical `(x, y)` (the Full-mode X11
-/// soft-keyboard trigger, where long-press is right-click).
-pub fn inject_touch_double_tap_logical(x: f32, y: f32) -> io::Result<Output> {
-    let x = format!("{x:.2}");
-    let y = format!("{y:.2}");
-    inject_touch_inner(&[("kind", "double-tap-logical"), ("x", &x), ("y", &y)])
-}
-
 /// Inject a one-finger drag from `from` to `to`, Wayland logical
 /// coordinates, through the focused compositor SurfaceView.
 pub fn inject_drag_logical(from: (f32, f32), to: (f32, f32)) -> io::Result<Output> {
@@ -948,6 +932,73 @@ pub fn get_xwayland() -> io::Result<bool> {
     }
 }
 
+/// Test-only: install or remove the pinyin fcitx profile and restart the
+/// hardware IME bridge so the next hardware key picks it up.
+pub fn set_test_fcitx_pinyin(enabled: bool) -> io::Result<Output> {
+    broker_action(
+        "set-test-fcitx-pinyin",
+        &[("enabled", if enabled { "true" } else { "false" })],
+    )
+}
+
+/// Number of `showSoftInput` calls recorded by the test IME output.
+pub fn ime_show_count() -> io::Result<u32> {
+    let output = broker_action("ime-show-count", &[])?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0))
+}
+
+/// Input toolbar "Keyboard" button: show the Android keyboard for the focused
+/// host.
+pub fn show_soft_keyboard() -> io::Result<Output> {
+    broker_action_retry_focus("show-soft-keyboard", &[])
+}
+
+/// Same, targeting one host explicitly (avoids races with the focused
+/// Activity while an app is still launching).
+pub fn show_soft_keyboard_for(activity_id: &str) -> io::Result<Output> {
+    broker_action_retry_focus("show-soft-keyboard", &[("activityId", activity_id)])
+}
+
+/// Input toolbar "Right click" button: arm/disarm "next tap is a right click".
+pub fn set_right_click_next(enabled: bool) -> io::Result<Output> {
+    broker_action_retry_focus(
+        "set-right-click-next",
+        &[("enabled", if enabled { "true" } else { "false" })],
+    )
+}
+
+/// Broker actions that target the focused Activity can race the launch
+/// (the host Activity may not be resumed yet). Retry briefly on the one
+/// error that means "not focused yet".
+fn broker_action_retry_focus(name: &str, args: &[(&str, &str)]) -> io::Result<Output> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let output = broker_action(name, args)?;
+        if output.status.success() {
+            return Ok(output);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.contains("no focused CompositorActivity") || Instant::now() >= deadline {
+            return Ok(output);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Input toolbar combo modifier (CTRL/ALT/SHIFT), one-shot.
+pub fn toggle_input_modifier(modifier: &str) -> io::Result<Output> {
+    broker_action("toggle-input-modifier", &[("modifier", modifier)])
+}
+
+/// Active toolbar modifiers, e.g. `ctrl,alt` or `-`.
+pub fn input_modifiers() -> io::Result<String> {
+    let output = broker_action("get-input-modifiers", &[])?;
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
 /// Set the global pointer emulation (`none`, `hover`, `full`) through the
 /// same broker action used by Settings.
 pub fn set_pointer_emulation(mode: &str) -> io::Result<Output> {
@@ -1105,6 +1156,14 @@ pub const KEYCODE_FORWARD_DEL: u32 = 112; // Delete (forward delete)
 pub const KEYCODE_ENTER: u32 = 66;
 pub const KEYCODE_TAB: u32 = 61;
 pub const KEYCODE_A: u32 = 29;
+/// Android KEYCODE_DPAD_RIGHT (hardware evdev KEY_RIGHT is 106).
+pub const KEYCODE_DPAD_RIGHT: u32 = 22;
+pub const KEYCODE_N: u32 = 42;
+pub const KEYCODE_I: u32 = 37;
+pub const KEYCODE_H: u32 = 36;
+pub const KEYCODE_O: u32 = 43;
+pub const KEYCODE_SPACE: u32 = 62;
+pub const KEYCODE_ESCAPE: u32 = 111;
 pub const KEYCODE_C: u32 = 31;
 pub const KEYCODE_V: u32 = 50;
 pub const KEYCODE_CTRL_LEFT: u32 = 113;

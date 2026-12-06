@@ -103,7 +103,9 @@ Kotlin side (`app/src/main/java/me/phie/tawc/`):
 - **compositor/CompositorActivity.kt** -- One per Wayland window. Reads `activityId` from
   `intent.data?.lastPathSegment` (UUID under `tawc://activity/<id>`); falls back to
   `"primary"` for the launcher path. Forwards `SurfaceHolder` / touch / focus events
-  to native tagged with the id.
+  to native tagged with the id. Hosts the non-focusable `InputToolbar` overlay
+  (keyboard request, one-shot right click, one-shot modifier key pad) above the
+  SurfaceView; `InputModifiers` shares its modifier state with `TawcInputConnection`.
 - **compositor/NativeBridge.kt** -- JNI surface, `attachService` to capture app context
   for the `spawnActivity` / `finishActivity` reverse-JNI callbacks.
 

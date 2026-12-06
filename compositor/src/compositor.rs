@@ -313,11 +313,17 @@ pub struct TawcState {
     /// Connection to the rootfs fcitx bridge; created on the first
     /// hardware key while an X11 window has focus.
     pub x11_ime: Option<crate::x11_ime::X11Ime>,
-    /// Hardware keys whose press the fcitx bridge consumed. Their release
-    /// goes to the bridge too, so X11 never sees half a key.
-    pub x11_ime_keys: std::collections::HashSet<(ActivityId, u32)>,
+    /// Hardware keys whose press the fcitx bridge consumed, with the text
+    /// target that consumed them. Their release goes to the same target.
+    pub fcitx_keys: std::collections::HashMap<(ActivityId, u32), crate::text_input::TextTarget>,
     /// Throttles lazy IME start requests while the helper boots.
     pub x11_ime_start_at: Option<std::time::Instant>,
+    /// Text target fcitx currently believes is focused; focus transitions
+    /// are mirrored to the bridge (FocusIn/FocusOut/Reset).
+    pub fcitx_focus: Option<crate::text_input::TextTarget>,
+    /// True when a Wayland-only session needed Xwayland started before the
+    /// fcitx bridge could come up.
+    pub fcitx_start_after_xwayland: bool,
     /// Wayland client object for the running Xwayland, retained so runtime
     /// GUI-scale changes can update its client scale.
     pub xwayland_client: Option<Client>,
@@ -599,8 +605,10 @@ impl TawcState {
             xdisplay: None,
             x11_text: None,
             x11_ime: None,
-            x11_ime_keys: std::collections::HashSet::new(),
+            fcitx_keys: std::collections::HashMap::new(),
             x11_ime_start_at: None,
+            fcitx_focus: None,
+            fcitx_start_after_xwayland: false,
             xwayland_client: None,
             render,
             output,
@@ -640,7 +648,11 @@ impl TawcState {
     /// the `PointerHandle`, dropping focus and any live grab. Call this
     /// after changing either reason; it acts only on the 0↔1 transition.
     pub fn sync_pointer_capability(&mut self) {
-        let wanted = self.mouse_attached || self.pointer_emulation.wants_pointer();
+        // The toolbar's one-shot right click needs a pointer even when touch
+    // emulation is None (clients must have bound wl_pointer to receive it).
+    let wanted = self.mouse_attached
+        || self.pointer_emulation.wants_pointer()
+        || self.pointer_emulation.toolbar_pointer;
         let present = self.seat.get_pointer().is_some();
         if wanted == present {
             return;
@@ -782,6 +794,7 @@ impl TawcState {
             target_activity_id.as_ref(),
             x11_focused,
         );
+        self.sync_fcitx_focus();
     }
 
     /// Deliver Android-IME committed text to the focused X11 window via
@@ -806,6 +819,103 @@ impl TawcState {
         if !injector.type_text(text, delete_before, delete_after) {
             warn!("x11-text: injection failed; dropping the X connection");
             self.x11_text = None;
+        }
+    }
+
+    /// The focused text target, independent of client type: an ordinary X11
+    /// window (edits go through XTEST) or a Wayland client with an enabled
+    /// text-input instance (edits go through text-input-v3).
+    pub fn current_text_target(&self) -> Option<crate::text_input::TextTarget> {
+        let focus = self.seat.get_keyboard()?.current_focus()?;
+        match focus {
+            TawcKeyboardFocus::X11(surface) => {
+                if !surface.alive() || crate::xwayland::is_auxiliary_x11_surface(&surface) {
+                    return None;
+                }
+                let activity = self.x11_surface_host(&surface)?;
+                Some(crate::text_input::TextTarget::X11 { activity })
+            }
+            TawcKeyboardFocus::Wayland(_) => self.text_input_state.focused_wayland_target(),
+        }
+    }
+
+    pub fn text_target_host(&self) -> Option<ActivityId> {
+        self.current_text_target().map(|target| target.activity().clone())
+    }
+
+    /// Deliver text committed by the hardware IME (fcitx) to `target`.
+    pub fn deliver_fcitx_commit(&mut self, target: &crate::text_input::TextTarget, text: &str) {
+        match target {
+            crate::text_input::TextTarget::X11 { .. } => self.inject_x11_text(text, 0, 0),
+            crate::text_input::TextTarget::Wayland { .. } => {
+                self.text_input_state.deliver_commit_string(text);
+            }
+        }
+    }
+
+    /// Mirror keyboard-focus changes to fcitx so its composition and
+    /// candidate window belong to the current text target only.
+    pub fn sync_fcitx_focus(&mut self) {
+        let target = self.current_text_target();
+        if self.fcitx_focus == target {
+            return;
+        }
+        self.fcitx_focus = target.clone();
+        if let Some(ime) = self.x11_ime.as_mut() {
+            ime.set_focus(target.is_some());
+        }
+        if target.is_some() {
+            self.sync_fcitx_cursor_rect();
+        }
+    }
+
+    /// Tell fcitx where the caret is (Xwayland root pixels) so its
+    /// candidate window follows it. Wayland clients report a caret rect;
+    /// X11 has no such protocol, so the last touch/pointer position
+    /// stands in.
+    pub fn sync_fcitx_cursor_rect(&mut self) {
+        let Some(target) = self.fcitx_focus.clone() else {
+            return;
+        };
+        let (x, y, w, h) = match target {
+            crate::text_input::TextTarget::Wayland { .. } => {
+                let Some((surface, rect)) = self.text_input_state.focused_cursor_rect() else {
+                    return;
+                };
+                let Some(window) = self.desktop.window(&surface) else {
+                    return;
+                };
+                let Some(placement) = self.window_placement(&window) else {
+                    return;
+                };
+                let p = placement.to_screen(rect.loc.to_f64());
+                let s = placement.scale;
+                (
+                    p.x.round() as i32,
+                    p.y.round() as i32,
+                    (rect.size.w as f64 * s).round() as i32,
+                    (rect.size.h as f64 * s).round() as i32,
+                )
+            }
+            crate::text_input::TextTarget::X11 { .. } => {
+                let p = self.pointer_screen_location;
+                (p.x.round() as i32, p.y.round() as i32, 1, 1)
+            }
+        };
+        // Host-local logical -> Xwayland root pixels.
+        let (pw, ph) = self.output_physical_size;
+        let (lw, lh) = self.output_logical_size;
+        if lw <= 0 || lh <= 0 {
+            return;
+        }
+        let sx = pw as f64 / lw as f64;
+        let sy = ph as f64 / lh as f64;
+        let x = (x as f64 * sx).round() as i32;
+        let y = (y as f64 * sy).round() as i32;
+        let w = (w as f64 * sx).round() as i32;
+        let h = (h as f64 * sy).round() as i32;
+        if let Some(ime) = self.x11_ime.as_mut() {
+            ime.cursor_rect(x, y, w, h);
         }
     }
 

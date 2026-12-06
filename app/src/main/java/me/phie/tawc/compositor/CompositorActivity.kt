@@ -86,6 +86,7 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
     /** Set when this task was opened by a launcher tap ([launchIntent]). */
     private var launchId: String? = null
     private var launchSplash: LaunchSplash? = null
+    private var inputToolbar: InputToolbar? = null
     /** False until onCreate finished its full setup — guards onDestroy
      *  cleanup against the early-return path when intent.data is missing. */
     private var initialized = false
@@ -168,6 +169,23 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
 
         initialized = true
         if (launch != null) showLaunchSplash(launch)
+
+        val toolbar = InputToolbar(this, activityId)
+        inputToolbar = toolbar
+        rootView.addView(toolbar.view)
+        val splashActive = launchSplash?.active == true
+        toolbar.setVisible(!splashActive)
+        launchSplash?.onHidden = { toolbar.setVisible(true) }
+    }
+
+    /** Input toolbar: show the Android keyboard for this host. */
+    internal fun requestSoftKeyboardForToolbar() {
+        NativeBridge.nativeRequestSoftKeyboard(activityId)
+    }
+
+    /** Input toolbar: arm/disarm "next tap is a right click". */
+    internal fun setRightClickNextForToolbar(enabled: Boolean) {
+        NativeBridge.nativeSetRightClickNext(activityId, enabled)
     }
 
     private fun showLaunchSplash(launch: Launch) {
@@ -207,6 +225,8 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        inputToolbar?.detach()
+        inputToolbar = null
         if (initialized) {
             getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
             surfaceView.removeCallbacks(scrollStopRunnable)
@@ -327,6 +347,9 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!initialized) return
+        if (!hasFocus) {
+            inputToolbar?.onWindowFocusLost()
+        }
         if (hasFocus) {
             surfaceView.requestFocus()
             applyCompositorFullscreen(compositorFullscreen)
@@ -458,18 +481,15 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun surfaceInsets(insets: WindowInsetsCompat): Insets {
-        val system = if (compositorFullscreen) {
+        // The soft keyboard deliberately does NOT resize the desktop: the
+        // IME overlays the bottom of the SurfaceView instead of shrinking
+        // it, so opening the keyboard never reconfigures the output or
+        // recreates client swapchains.
+        return if (compositorFullscreen) {
             Insets.NONE
         } else {
             insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
         }
-        val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-        return Insets.of(
-            maxOf(system.left, ime.left),
-            maxOf(system.top, ime.top),
-            maxOf(system.right, ime.right),
-            maxOf(system.bottom, ime.bottom),
-        )
     }
 
     private fun taskIconSizePx(): Int = (TASK_ICON_SIZE_DP * resources.displayMetrics.density).toInt()
@@ -511,13 +531,10 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
          *  commits as text), leaving keys stuck down in the client. Keys
          *  the IME itself sends skip this stage and land in [onKeyDown]. */
         override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
-            // With an X11 soft-keyboard session open the IME owns hardware
-            // keys: Gboard composes pinyin/words and commits them through
-            // the InputConnection, and commits are typed into X11 via
-            // XTEST. Forwarding here would bypass the IME and send raw keys.
-            if (NativeBridge.x11ImeActive) {
-                return super.dispatchKeyEventPreIme(event)
-            }
+            // Hardware keys always go to the compositor first: fcitx (the
+            // single hardware IME for both client types) consumes what it
+            // needs, and the rest reaches the client as real key events.
+            // Software keyboards only see on-screen input.
             if (dispatchHardwareKeyToCompositor(event)) {
                 return true
             }
@@ -620,6 +637,9 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
         val actionMasked = event.actionMasked
         when (actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (actionMasked == MotionEvent.ACTION_DOWN) {
+                    inputToolbar?.onSurfaceTouchDown()
+                }
                 val idx = event.actionIndex
                 NativeBridge.nativeOnTouchEvent(
                     activityId, actionMasked, event.getPointerId(idx),
@@ -857,30 +877,6 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
                     return "tap-logical requires x and y"
                 }
                 val p = logicalPoint()
-                send(MotionEvent.ACTION_DOWN, 0, intArrayOf(0), arrayOf(p))
-                send(MotionEvent.ACTION_UP, 0, intArrayOf(0), arrayOf(p))
-            }
-            // Hold past the compositor's 500 ms X11 IME long-press, then
-            // lift. The main thread sleeps here so the compositor's timer
-            // fires between DOWN and UP (touch dispatch itself is done).
-            "long-press-logical" -> {
-                if (logicalX == null || logicalY == null) {
-                    return "long-press-logical requires x and y"
-                }
-                val p = logicalPoint()
-                send(MotionEvent.ACTION_DOWN, 0, intArrayOf(0), arrayOf(p))
-                Thread.sleep(800)
-                send(MotionEvent.ACTION_UP, 0, intArrayOf(0), arrayOf(p))
-            }
-            // Two taps in quick succession at the same point: the Full-mode
-            // double-tap that opens the X11 soft keyboard.
-            "double-tap-logical" -> {
-                if (logicalX == null || logicalY == null) {
-                    return "double-tap-logical requires x and y"
-                }
-                val p = logicalPoint()
-                send(MotionEvent.ACTION_DOWN, 0, intArrayOf(0), arrayOf(p))
-                send(MotionEvent.ACTION_UP, 0, intArrayOf(0), arrayOf(p))
                 send(MotionEvent.ACTION_DOWN, 0, intArrayOf(0), arrayOf(p))
                 send(MotionEvent.ACTION_UP, 0, intArrayOf(0), arrayOf(p))
             }

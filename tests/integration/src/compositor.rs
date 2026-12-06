@@ -58,6 +58,12 @@ pub struct CompositorState {
     /// Mode the last touch-down resolved to (launch overrides applied);
     /// `unset` before any touch on a window.
     pub last_touch_emulation: String,
+    /// Whether the input toolbar's keyboard request is showing the IME.
+    pub soft_keyboard: bool,
+    /// Whether the input toolbar armed "next tap is a right click".
+    pub right_click_next: bool,
+    /// Whether the focused Wayland client has text-input enabled.
+    pub text_input_enabled: bool,
     /// Touch-downs that landed on a window.
     pub touch_downs: u64,
 }
@@ -249,6 +255,9 @@ fn parse_compositor_state_payload(payload: &str) -> Option<CompositorState> {
     let mut pointer_emulation = String::new();
     let mut last_touch_emulation = String::new();
     let mut touch_downs = 0;
+    let mut soft_keyboard = None;
+    let mut right_click_next = None;
+    let mut text_input_enabled = None;
     for part in payload.split_whitespace() {
         if let Some((key, val)) = part.split_once('=') {
             match key {
@@ -297,6 +306,9 @@ fn parse_compositor_state_payload(payload: &str) -> Option<CompositorState> {
                 "pointer_emulation" => pointer_emulation = val.to_string(),
                 "last_touch_emulation" => last_touch_emulation = val.to_string(),
                 "touch_downs" => touch_downs = val.parse().ok()?,
+                "soft_keyboard" => soft_keyboard = Some(val == "true"),
+                "right_click_next" => right_click_next = Some(val == "true"),
+                "text_input_enabled" => text_input_enabled = Some(val == "true"),
                 _ => {}
             }
         }
@@ -335,6 +347,9 @@ fn parse_compositor_state_payload(payload: &str) -> Option<CompositorState> {
         pointer_emulation,
         last_touch_emulation,
         touch_downs,
+        soft_keyboard: soft_keyboard.unwrap_or(false),
+        right_click_next: right_click_next.unwrap_or(false),
+        text_input_enabled: text_input_enabled.unwrap_or(false),
     })
 }
 

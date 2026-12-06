@@ -228,7 +228,20 @@ scripts/tawc-exec.sh --action ic-send-key-event --arg keycode=67  # Backspace
 
 # Drive hardware-key dispatch through the focused view key path.
 scripts/tawc-exec.sh --action hardware-key --arg keycode=67
+
+# Input toolbar actions (same Activity entry points as the UI buttons).
+scripts/tawc-exec.sh --action show-soft-keyboard
+scripts/tawc-exec.sh --action set-right-click-next --arg enabled=true
+scripts/tawc-exec.sh --action toggle-input-modifier --arg modifier=ctrl
+scripts/tawc-exec.sh --action get-input-modifiers
 ```
+
+The soft keyboard is manual: tests that need an InputConnection call
+`show-soft-keyboard` (the `helpers::wait_for_keyboard_shown` helper does this
+and waits for the newly launched Activity to own focus first). Tests that assert
+"no keyboard" use `ime-show-count` / `query-state`'s `soft_keyboard`, not the
+presence of an InputConnection (Android may bind one while the keyboard is
+hidden).
 
 Every call goes through the same Kotlin entry points Android uses to dispatch
 Gboard / OpenBoard / AOSP-latin or physical keyboard events. Tests assert

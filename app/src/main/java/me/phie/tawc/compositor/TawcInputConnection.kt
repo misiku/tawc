@@ -3,6 +3,7 @@ package me.phie.tawc.compositor
 import android.os.Bundle
 import android.text.Editable
 import android.text.Selection
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
@@ -126,6 +127,23 @@ class TawcInputConnection(private val targetView: View) : BaseInputConnection(ta
     /** UTF-16 length of the current Wayland preedit overlay, if any. */
     private var activePreeditUtf16Length: Int = 0
 
+    /**
+     * Text of an Android composition whose first character was already
+     * delivered as a toolbar-modified key (Ctrl+C, Shift+letter, …).
+     *
+     * The character was neither forwarded as preedit nor committed as text,
+     * so the remainder of the composition is held here until the IME commits
+     * or finishes it. `commitText` then forwards only the text after this
+     * prefix; `setComposingText` keeps extending the composition without
+     * showing it as preedit. Null when no such composition is in flight.
+     */
+    private var shortcutComposition: String? = null
+
+    /** Key map used to turn an IME-committed character into a key event. */
+    private val virtualKeyboard: KeyCharacterMap by lazy {
+        KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+    }
+
     private data class ReplaceDeltas(val before: Int, val after: Int)
 
     /**
@@ -166,6 +184,48 @@ class TawcInputConnection(private val targetView: View) : BaseInputConnection(ta
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         val str = text?.toString() ?: return false
+
+        // Finish a composition whose first character already became a
+        // toolbar-modified key: the IME still believes it composed that
+        // text, but the app received a key event instead. Only characters
+        // typed after that first one are real text.
+        val shortcut = shortcutComposition
+        if (shortcut != null) {
+            shortcutComposition = null
+            if (!str.startsWith(shortcut)) return commitThroughWire(str, newCursorPosition)
+            val rest = str.substring(shortcut.length)
+            return rest.isEmpty() || commitThroughWire(rest, newCursorPosition)
+        }
+
+        if (newCursorPosition != 1) return false
+
+        // One-shot toolbar modifiers apply to the first character, like the
+        // terminal extra-keys row: Ctrl+'c' becomes a real Ctrl+C key event
+        // instead of the text "c", so the app sees a shortcut. Any following
+        // characters are committed normally. The modifier is consumed even
+        // when the character cannot be expressed as a key (CJK, emoji),
+        // matching the terminal.
+        if (str.isNotEmpty()) {
+            val mods = InputModifiers.consume()
+            if (mods.isNotEmpty()) {
+                val key = commitKeyDownEvent(str)
+                if (key != null) {
+                    cancelWirePreedit()
+                    emitModifiedKey(key, mods)
+                    val rest = remainderAfterFirstCodePoint(str)
+                    return rest.isEmpty() || commitThroughWire(rest, newCursorPosition)
+                }
+            }
+        }
+
+        return commitThroughWire(str, newCursorPosition)
+    }
+
+    /**
+     * Wire-level commit after [commitText] has dealt with toolbar modifiers.
+     * Handles OpenBoard's no-op re-commit and the composing-region deltas.
+     */
+    private fun commitThroughWire(str: String, newCursorPosition: Int): Boolean {
         // OpenBoard's per-Enter handler — after the user types <word><space>
         // <backspace><enter> — fires `setComposingRegion(0, len(word))` then
         // `commitText(word, 1)` then `commitText("\n", 1)` for every later
@@ -194,7 +254,7 @@ class TawcInputConnection(private val targetView: View) : BaseInputConnection(ta
         if (newCursorPosition != 1) return false
         val deltas = computeReplaceDeltas() ?: return false
         val (before, after) = deltas
-        super.commitText(text, newCursorPosition)
+        super.commitText(str, newCursorPosition)
         // Pass the delete deltas (if any) through to the compositor so the
         // wire delete + commit happens atomically inside one done() — the
         // client otherwise fires set_surrounding_text(cause=other) between
@@ -207,6 +267,83 @@ class TawcInputConnection(private val targetView: View) : BaseInputConnection(ta
         pendingTrailingNewlineCommit = str.endsWith("\n")
         composingRegionIsPreedit = false
         return true
+    }
+
+    /**
+     * Key-down event for the first code point of [text], or null when that
+     * code point cannot be represented as a single Android key.
+     */
+    private fun commitKeyDownEvent(text: String): KeyEvent? {
+        if (text.isEmpty()) return null
+        return keyDownEventForCodePoint(Character.codePointAt(text, 0))
+    }
+
+    /** Like [commitKeyDownEvent], but only for a one-code-point string. */
+    private fun singleKeyDownEvent(text: String): KeyEvent? {
+        if (text.isEmpty() || text.codePointCount(0, text.length) != 1) return null
+        return keyDownEventForCodePoint(text.codePointAt(0))
+    }
+
+    private fun keyDownEventForCodePoint(codePoint: Int): KeyEvent? {
+        // Gboard commits Enter/Tab as text; route them as real keys so the
+        // toolbar modifiers apply (nativeCommitText only maps a bare "\n").
+        if (codePoint == '\n'.code || codePoint == '\r'.code) {
+            return KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)
+        }
+        if (codePoint == '\t'.code) {
+            return KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)
+        }
+        // Letters map directly and without the Shift that KeyCharacterMap
+        // derives from upper case: that Shift is the IME's auto-capitalize,
+        // not a modifier the user asked for (Ctrl+'C' from auto-cap must
+        // stay Ctrl+C, not become Ctrl+Shift+C). The toolbar's SHIFT button
+        // supplies Shift explicitly.
+        if (codePoint in 'a'.code..'z'.code) {
+            return KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A + (codePoint - 'a'.code))
+        }
+        if (codePoint in 'A'.code..'Z'.code) {
+            return KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A + (codePoint - 'A'.code))
+        }
+        // Digits and punctuation keep the shift a US layout needs to produce
+        // them (e.g. '!' = Shift+1).
+        val events = virtualKeyboard.getEvents(Character.toChars(codePoint)) ?: return null
+        if (events.size != 2 ||
+            events[0].action != KeyEvent.ACTION_DOWN ||
+            events[1].action != KeyEvent.ACTION_UP
+        ) {
+            return null
+        }
+        return events[0]
+    }
+
+    private fun remainderAfterFirstCodePoint(text: String): String {
+        val codePoint = Character.codePointAt(text, 0)
+        return text.substring(Character.charCount(codePoint))
+    }
+
+    /**
+     * Drop a wire preedit we forwarded earlier, without committing it. The
+     * shortcut character must not appear as preedit in the client while the
+     * modified key event is delivered.
+     */
+    private fun cancelWirePreedit() {
+        if (activePreeditUtf16Length <= 0) return
+        val ed = editable
+        if (ed != null) {
+            val start = BaseInputConnection.getComposingSpanStart(ed)
+            val end = BaseInputConnection.getComposingSpanEnd(ed)
+            BaseInputConnection.removeComposingSpans(ed)
+            if (start >= 0 && end > start) {
+                val from = start.coerceIn(0, ed.length)
+                val to = end.coerceIn(from, ed.length)
+                if (to > from) ed.delete(from, to)
+                Selection.setSelection(ed, from)
+            }
+        }
+        NativeBridge.nativeSetComposingText("", 0, 0)
+        activePreeditUtf16Length = 0
+        composingRegionIsPreedit = false
+        pendingTrailingNewlineCommit = false
     }
 
     override fun commitText(
@@ -270,7 +407,43 @@ class TawcInputConnection(private val targetView: View) : BaseInputConnection(ta
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
         val str = text?.toString() ?: ""
+
+        val shortcut = shortcutComposition
+        if (shortcut != null) {
+            if (str.startsWith(shortcut)) {
+                // Continuation of a composition whose first character was
+                // already delivered as a modified key. Keep it out of the
+                // client's preedit; commitText forwards only the remainder.
+                return true
+            }
+            shortcutComposition = null
+        }
+
         if (newCursorPosition != 1) return false
+
+        // Start of a fresh composition: if a toolbar modifier is armed and
+        // the first character maps to a key, deliver it now rather than
+        // waiting for the IME to commit the word (Gboard keeps a preedit
+        // until space or a suggestion). Later composition updates are
+        // swallowed by shortcutComposition above.
+        if (str.isNotEmpty() && activePreeditUtf16Length == 0) {
+            val hasComposingSpan = editable?.let {
+                BaseInputConnection.getComposingSpanStart(it) >= 0
+            } ?: false
+            if (!hasComposingSpan) {
+                val key = singleKeyDownEvent(str)
+                if (key != null) {
+                    val mods = InputModifiers.snapshot()
+                    if (mods.isNotEmpty()) {
+                        InputModifiers.consume()
+                        emitModifiedKey(key, mods)
+                        shortcutComposition = str
+                        return true
+                    }
+                }
+            }
+        }
+
         val deltas = computeReplaceDeltas() ?: return false
         val (before, after) = deltas
         super.setComposingText(text, newCursorPosition)
@@ -303,6 +476,13 @@ class TawcInputConnection(private val targetView: View) : BaseInputConnection(ta
         setComposingRegion(start, end)
 
     override fun finishComposingText(): Boolean {
+        if (shortcutComposition != null) {
+            // The composition was already delivered as a modified key;
+            // finish it without forwarding the text or a preedit.
+            shortcutComposition = null
+            super.finishComposingText()
+            return true
+        }
         super.finishComposingText()
         NativeBridge.nativeFinishComposingText()
         wireCursor += activePreeditUtf16Length
@@ -349,12 +529,17 @@ class TawcInputConnection(private val targetView: View) : BaseInputConnection(ta
 
     /** Send `before` Backspace + `after` Forward-Delete key events. */
     private fun emitKeys(before: Int, after: Int) {
-        repeat(before) { NativeBridge.nativeSendKeyEvent(KeyEvent.KEYCODE_DEL) }
-        repeat(after) { NativeBridge.nativeSendKeyEvent(KeyEvent.KEYCODE_FORWARD_DEL) }
+        if (before + after == 0) return
+        // A batched Backspace/Delete operation takes the toolbar modifiers
+        // once, like one terminal key press.
+        val mods = InputModifiers.consume()
+        repeat(before) { sendKeyWithModifiers(KeyEvent.KEYCODE_DEL, mods) }
+        repeat(after) { sendKeyWithModifiers(KeyEvent.KEYCODE_FORWARD_DEL, mods) }
     }
 
-    private fun emitModifiedKey(event: KeyEvent) {
-        val modifiers = mutableListOf<Int>()
+    private fun emitModifiedKey(event: KeyEvent, toolbarMods: List<InputModifiers.Mod> = InputModifiers.consume()) {
+        val modifiers = LinkedHashSet<Int>()
+        toolbarMods.forEach { modifiers += it.keycode }
         if (event.isCtrlPressed && event.keyCode !in setOf(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT)) {
             modifiers += KeyEvent.KEYCODE_CTRL_LEFT
         }
@@ -367,7 +552,7 @@ class TawcInputConnection(private val targetView: View) : BaseInputConnection(ta
 
         modifiers.forEach { NativeBridge.nativeSendKeyState(it, true) }
         NativeBridge.nativeSendKeyEvent(event.keyCode)
-        modifiers.asReversed().forEach { NativeBridge.nativeSendKeyState(it, false) }
+        modifiers.toList().asReversed().forEach { NativeBridge.nativeSendKeyState(it, false) }
     }
 
     /**
@@ -430,7 +615,7 @@ class TawcInputConnection(private val targetView: View) : BaseInputConnection(ta
 
     override fun performEditorAction(actionCode: Int): Boolean {
         // IME action button (Go, Done, Search, etc.) — treat as Enter
-        NativeBridge.nativeSendKeyEvent(KeyEvent.KEYCODE_ENTER)
+        sendKeyWithModifiers(KeyEvent.KEYCODE_ENTER, InputModifiers.consume())
         return true
     }
 
@@ -450,8 +635,9 @@ class TawcInputConnection(private val targetView: View) : BaseInputConnection(ta
         // Only handle key-down events to avoid double-processing
         if (event.action != KeyEvent.ACTION_DOWN) return true
 
-        if (event.isCtrlPressed || event.isAltPressed || event.isShiftPressed) {
-            emitModifiedKey(event)
+        val toolbarMods = InputModifiers.consume()
+        if (event.isCtrlPressed || event.isAltPressed || event.isShiftPressed || toolbarMods.isNotEmpty()) {
+            emitModifiedKey(event, toolbarMods)
         } else {
             NativeBridge.nativeSendKeyEvent(event.keyCode)
         }

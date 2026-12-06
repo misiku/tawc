@@ -45,12 +45,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tawc_integration::adb;
+use tawc_integration::compositor;
 use tawc_integration::debug_app::DebugApp;
 use tawc_integration::helpers::{
-    assert_broker_ok, assert_compositor_clean, start_wayland_debug_clipboard_copy,
+    assert_broker_ok, assert_compositor_clean, wait_for_focused_activity_change, start_wayland_debug_clipboard_copy,
     start_wayland_debug_clipboard_copy_double, start_wayland_debug_clipboard_overcap,
     start_wayland_debug_clipboard_paste, start_wayland_debug_clipboard_paste_retained,
-    start_wayland_debug_clipboard_timeout, start_wayland_debug_text_input,
+    start_wayland_debug_clipboard_timeout, start_wayland_debug_text_input, start_wayland_debug_text_input_manual,
     start_wayland_debug_text_input_echo_preedit, start_wayland_debug_text_input_no_surrounding,
     start_wayland_debug_text_input_stale_newline, start_wayland_debug_touch,
     wait_for_focused_activity_id, TIMEOUT,
@@ -767,6 +768,10 @@ fn test_keyboard_retargets_when_switching_back_to_previous_activity() {
         adb::focus_activity(&first_activity_id).expect("focus first activity"),
         "focus first activity",
     );
+    assert_broker_ok(
+        adb::show_soft_keyboard().expect("show soft keyboard"),
+        "show-soft-keyboard",
+    );
     adb::wait_for_active_input_connection(TIMEOUT)
         .expect("first activity did not regain an active InputConnection");
     wait_for_editor_input_type(ANDROID_TYPE_CLASS_TEXT, "first restored editor info");
@@ -1092,20 +1097,22 @@ fn test_hardware_keyboard_dispatches_wl_keyboard() {
     app.wait_for_tag_value("KEY_RELEASE", "BackSpace", TIMEOUT)
         .expect("hardware Backspace release did not arrive as wl_keyboard");
 
+    // Use a key the hardware IME never consumes (text engines may eat
+    // letters), so this only exercises the wl_keyboard path.
     let key_count = app.count_with_tag("KEY");
-    adb::hardware_key_down(adb::KEYCODE_A).expect("hardware A down");
+    adb::hardware_key_down(adb::KEYCODE_DPAD_RIGHT).expect("hardware Right down");
     app.wait_for_tag_count("KEY", key_count + 1, TIMEOUT)
-        .expect("hardware A did not arrive");
+        .expect("hardware Right did not arrive");
     assert!(
         app.payloads_with_tag("KEY")[key_count..]
             .iter()
-            .any(|payload| payload == "30"),
-        "hardware A should arrive as evdev KEY_A (30); lines={:?}",
+            .any(|payload| payload == "106"),
+        "hardware Right should arrive as evdev KEY_RIGHT (106); lines={:?}",
         app.lines()
     );
-    adb::hardware_key_up(adb::KEYCODE_A).expect("hardware A up");
-    app.wait_for_tag_value("KEY_RELEASE", "30", TIMEOUT)
-        .expect("hardware A release did not arrive as wl_keyboard");
+    adb::hardware_key_up(adb::KEYCODE_DPAD_RIGHT).expect("hardware Right up");
+    app.wait_for_tag_value("KEY_RELEASE", "106", TIMEOUT)
+        .expect("hardware Right release did not arrive as wl_keyboard");
 
     let modifier_count = app.count_with_tag("MODIFIERS");
     adb::hardware_key_down(adb::KEYCODE_CTRL_LEFT).expect("hardware Ctrl down");
@@ -1414,5 +1421,503 @@ fn test_client_clipboard_timeout_does_not_replace_android() {
         .stop()
         .expect("clipboard timeout app crashed or failed to stop cleanly");
 
+    assert_compositor_clean();
+}
+
+// ---------------------------------------------------------------------------
+// Unified hardware IME (fcitx) and soft-keyboard gestures
+// ---------------------------------------------------------------------------
+
+/// Physical-keyboard pinyin through fcitx reaches a Wayland text target as
+/// a text-input-v3 commit.
+#[test]
+fn test_wayland_hardware_ime_commits_cjk() {
+    tawc_integration::helpers::test_init();
+    assert_broker_ok(
+        adb::set_test_fcitx_pinyin(true).expect("enable test pinyin"),
+        "set-test-fcitx-pinyin",
+    );
+    let mut app = start_wayland_debug_text_input(INPUT_BACKEND, "");
+
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut committed = false;
+    while Instant::now() < deadline {
+        for keycode in [
+            adb::KEYCODE_N,
+            adb::KEYCODE_I,
+            adb::KEYCODE_H,
+            adb::KEYCODE_A,
+            adb::KEYCODE_O,
+            adb::KEYCODE_SPACE,
+        ] {
+            adb::hardware_key_press(keycode).expect("hardware-key");
+            thread::sleep(Duration::from_millis(60));
+        }
+        thread::sleep(Duration::from_millis(1200));
+        if app
+            .payloads_with_tag("TEXT_CHANGED")
+            .iter()
+            .any(|payload| payload.contains('你') || payload.contains('好'))
+        {
+            committed = true;
+            break;
+        }
+    }
+
+    assert_broker_ok(
+        adb::set_test_fcitx_pinyin(false).expect("disable test pinyin"),
+        "set-test-fcitx-pinyin",
+    );
+    assert!(
+        committed,
+        "physical pinyin never committed to the Wayland client; lines={:?}",
+        app.lines()
+    );
+
+    app.stop()
+        .expect("wayland-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// fcitx's candidate window renders over a Wayland host and a touch on the
+/// first candidate commits it.
+#[test]
+fn test_wayland_candidate_window_is_touch_selectable() {
+    tawc_integration::helpers::test_init();
+    assert_broker_ok(
+        adb::set_test_fcitx_pinyin(true).expect("enable test pinyin"),
+        "set-test-fcitx-pinyin",
+    );
+    let mut app = start_wayland_debug_text_input(INPUT_BACKEND, "");
+
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut selected = false;
+    while Instant::now() < deadline {
+        for keycode in [
+            adb::KEYCODE_N,
+            adb::KEYCODE_I,
+            adb::KEYCODE_H,
+            adb::KEYCODE_A,
+            adb::KEYCODE_O,
+        ] {
+            adb::hardware_key_press(keycode).expect("hardware-key");
+            thread::sleep(Duration::from_millis(60));
+        }
+
+        // The candidate window is an override-redirect X11 surface on the
+        // visible host; wait for it to map.
+        let mut candidate = None;
+        for _ in 0..20 {
+            if let Ok(state) = compositor::query_state(TIMEOUT) {
+                if let Some(window) = state.window_with_role("override") {
+                    candidate = Some(window.clone());
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+
+        if let Some(window) = candidate {
+            // Candidate rows sit below the preedit line.
+            let (x, y) = window.to_screen(
+                window.geometry.2 as f64 * 0.12,
+                window.geometry.3 as f64 * 0.80,
+            );
+            adb::inject_touch_logical(x as f32, y as f32).expect("tap candidate");
+            thread::sleep(Duration::from_millis(800));
+            if app
+                .payloads_with_tag("TEXT_CHANGED")
+                .iter()
+                .any(|payload| payload.contains('你') || payload.contains('好'))
+            {
+                selected = true;
+                break;
+            }
+        }
+
+        // Drop any composition and try again (the bridge may still be
+        // warming up on the first iterations).
+        adb::hardware_key_press(adb::KEYCODE_ESCAPE).expect("hardware-key");
+        thread::sleep(Duration::from_millis(300));
+    }
+
+    assert_broker_ok(
+        adb::set_test_fcitx_pinyin(false).expect("disable test pinyin"),
+        "set-test-fcitx-pinyin",
+    );
+    assert!(
+        selected,
+        "tapping the fcitx candidate did not commit; lines={:?}",
+        app.lines()
+    );
+
+    app.stop()
+        .expect("wayland-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+// ---------------------------------------------------------------------------
+// Input toolbar: manual soft keyboard and one-shot modifiers
+// ---------------------------------------------------------------------------
+
+/// The keyboard must not appear when a client enables text-input; the
+/// toolbar's Keyboard action shows it, and showing it must not resize the
+/// output (no swapchain reconfiguration).
+#[test]
+fn test_toolbar_keyboard_shows_ime_without_resizing() {
+    tawc_integration::helpers::test_init();
+    let previous = adb::focused_activity_id().ok();
+    let mut app = start_wayland_debug_text_input_manual(INPUT_BACKEND, "");
+    wait_for_focused_activity_change(previous, TIMEOUT);
+
+    assert_eq!(
+        adb::ime_show_count().expect("ime-show-count"),
+        0,
+        "soft keyboard was shown without the toolbar request"
+    );
+
+    let before = compositor::query_state(TIMEOUT).expect("query compositor state");
+    assert!(!before.soft_keyboard, "query-state already reports the keyboard");
+
+    assert_broker_ok(
+        adb::show_soft_keyboard().expect("show soft keyboard"),
+        "show-soft-keyboard",
+    );
+    adb::wait_for_active_input_connection(TIMEOUT).expect("IME became active");
+    assert!(
+        adb::ime_show_count().expect("ime-show-count") > 0,
+        "the toolbar request must call showSoftInput"
+    );
+
+    let after = compositor::query_state(TIMEOUT).expect("query compositor state");
+    assert!(after.soft_keyboard, "query-state should report the keyboard");
+    assert_eq!(
+        (before.output_physical_w, before.output_physical_h),
+        (after.output_physical_w, after.output_physical_h),
+        "showing the IME must not resize the output"
+    );
+    assert_eq!(
+        (before.output_logical_w, before.output_logical_h),
+        (after.output_logical_w, after.output_logical_h),
+        "showing the IME must not change the logical size"
+    );
+
+    adb::ic_commit_text("ok").expect("commit 'ok'");
+    app.wait_for_text("ok", TIMEOUT)
+        .expect("text committed through the manually shown keyboard");
+
+    app.stop()
+        .expect("wayland-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// A toolbar CTRL toggle is a one-shot modifier for the next key event the
+/// Android IME produces (here Backspace through the InputConnection).
+#[test]
+fn test_toolbar_modifier_combines_with_ime_key() {
+    tawc_integration::helpers::test_init();
+    let mut app = start_wayland_debug_text_input(INPUT_BACKEND, "");
+
+    assert_broker_ok(
+        adb::toggle_input_modifier("ctrl").expect("toggle ctrl"),
+        "toggle-input-modifier",
+    );
+    assert_eq!(adb::input_modifiers().expect("read modifiers"), "ctrl");
+
+    adb::ic_send_key_event(adb::KEYCODE_DEL).expect("send Backspace");
+    app.wait_for_tag_value("KEY", "BackSpace", TIMEOUT)
+        .expect("Backspace did not reach the client");
+
+    // xkb modifier masks: Control = 4 in the depressed field.
+    let with_ctrl = app.payloads_with_tag("MODIFIERS").iter().any(|payload| {
+        payload
+            .split(',')
+            .next()
+            .and_then(|depressed| depressed.parse::<u32>().ok())
+            .is_some_and(|depressed| depressed & 4 != 0)
+    });
+    assert!(
+        with_ctrl,
+        "client never saw Control depressed; lines={:?}",
+        app.lines()
+    );
+    assert_eq!(
+        adb::input_modifiers().expect("read modifiers"),
+        "-",
+        "the modifier must be consumed by the key"
+    );
+
+    app.stop()
+        .expect("wayland-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// True when a `MODIFIERS` event at or after `from` reports any bit in
+/// `mask` down. The payload is "depressed,latched,locked,group".
+fn saw_modifier(app: &DebugApp, from: usize, mask: u32) -> bool {
+    app.payloads_with_tag("MODIFIERS")
+        .iter()
+        .skip(from)
+        .any(|payload| {
+            payload
+                .split(',')
+                .next()
+                .and_then(|depressed| depressed.parse::<u32>().ok())
+                .is_some_and(|depressed| depressed & mask != 0)
+        })
+}
+
+/// XKB modifier masks in the depressed field.
+const XKB_SHIFT: u32 = 1;
+const XKB_CONTROL: u32 = 4;
+const XKB_MOD1: u32 = 8;
+
+fn saw_control_modifier(app: &DebugApp, from: usize) -> bool {
+    saw_modifier(app, from, XKB_CONTROL)
+}
+
+/// A toolbar CTRL toggle applies to a character the Android IME commits as
+/// text: the client receives a real Ctrl+C key event and the character is
+/// not also inserted as text. The one-shot modifier is consumed.
+#[test]
+fn test_toolbar_modifier_combines_with_ime_text_commit() {
+    tawc_integration::helpers::test_init();
+    let mut app = start_wayland_debug_text_input(INPUT_BACKEND, "");
+
+    let text_changes = app.text_changed_count();
+    let modifier_events = app.payloads_with_tag("MODIFIERS").len();
+
+    assert_broker_ok(
+        adb::toggle_input_modifier("ctrl").expect("toggle ctrl"),
+        "toggle-input-modifier",
+    );
+    assert_eq!(adb::input_modifiers().expect("read modifiers"), "ctrl");
+
+    assert_broker_ok(
+        adb::ic_commit_text("c").expect("commit 'c'"),
+        "ic-commit-text",
+    );
+    app.wait_for_tag_value("KEY", "46", TIMEOUT)
+        .expect("Ctrl+C did not reach the client as a key");
+    assert!(
+        saw_control_modifier(&app, modifier_events),
+        "client never saw Control depressed; lines={:?}",
+        app.lines()
+    );
+    assert_eq!(
+        app.text_changed_count(),
+        text_changes,
+        "the shortcut character must not also be committed as text"
+    );
+    assert_eq!(
+        adb::input_modifiers().expect("read modifiers"),
+        "-",
+        "the modifier must be consumed by the character"
+    );
+
+    app.stop()
+        .expect("wayland-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// ALT takes the same character-commit path as CTRL (XKB Mod1).
+#[test]
+fn test_toolbar_alt_modifier_combines_with_ime_text_commit() {
+    tawc_integration::helpers::test_init();
+    let mut app = start_wayland_debug_text_input(INPUT_BACKEND, "");
+
+    let text_changes = app.text_changed_count();
+    let modifier_events = app.payloads_with_tag("MODIFIERS").len();
+
+    assert_broker_ok(
+        adb::toggle_input_modifier("alt").expect("toggle alt"),
+        "toggle-input-modifier",
+    );
+    assert_broker_ok(
+        adb::ic_commit_text("x").expect("commit 'x'"),
+        "ic-commit-text",
+    );
+    app.wait_for_tag_value("KEY", "45", TIMEOUT)
+        .expect("Alt+X did not reach the client as a key");
+    assert!(
+        saw_modifier(&app, modifier_events, XKB_MOD1),
+        "client never saw Mod1 depressed; lines={:?}",
+        app.lines()
+    );
+    assert_eq!(
+        app.text_changed_count(),
+        text_changes,
+        "the shortcut character must not also be committed as text"
+    );
+    assert_eq!(adb::input_modifiers().expect("read modifiers"), "-");
+
+    app.stop()
+        .expect("wayland-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// SHIFT takes the same character-commit path; the app receives the letter
+/// with Shift depressed (upper case on a real client).
+#[test]
+fn test_toolbar_shift_modifier_combines_with_ime_text_commit() {
+    tawc_integration::helpers::test_init();
+    let mut app = start_wayland_debug_text_input(INPUT_BACKEND, "");
+
+    let text_changes = app.text_changed_count();
+    let modifier_events = app.payloads_with_tag("MODIFIERS").len();
+
+    assert_broker_ok(
+        adb::toggle_input_modifier("shift").expect("toggle shift"),
+        "toggle-input-modifier",
+    );
+    assert_broker_ok(
+        adb::ic_commit_text("c").expect("commit 'c'"),
+        "ic-commit-text",
+    );
+    app.wait_for_tag_value("KEY", "46", TIMEOUT)
+        .expect("Shift+C did not reach the client as a key");
+    assert!(
+        saw_modifier(&app, modifier_events, XKB_SHIFT),
+        "client never saw Shift depressed; lines={:?}",
+        app.lines()
+    );
+    assert_eq!(
+        app.text_changed_count(),
+        text_changes,
+        "the shortcut character must not also be committed as text"
+    );
+    assert_eq!(adb::input_modifiers().expect("read modifiers"), "-");
+
+    app.stop()
+        .expect("wayland-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// Gboard usually starts a composition before committing a word. A toolbar
+/// CTRL toggle must fire on the composition's first character immediately,
+/// not wait for space, and the swallowed composition must not later insert
+/// the character or show it as preedit.
+#[test]
+fn test_toolbar_modifier_combines_with_ime_composing_start() {
+    tawc_integration::helpers::test_init();
+    let mut app = start_wayland_debug_text_input(INPUT_BACKEND, "");
+
+    let preedits = app.count_with_tag("PREEDIT");
+    let text_changes = app.text_changed_count();
+    let modifier_events = app.payloads_with_tag("MODIFIERS").len();
+
+    assert_broker_ok(
+        adb::toggle_input_modifier("ctrl").expect("toggle ctrl"),
+        "toggle-input-modifier",
+    );
+    assert_broker_ok(
+        adb::ic_set_composing_text("c").expect("compose 'c'"),
+        "ic-set-composing-text",
+    );
+
+    app.wait_for_tag_value("KEY", "46", TIMEOUT)
+        .expect("Ctrl+C did not reach the client as a key");
+    assert!(
+        saw_control_modifier(&app, modifier_events),
+        "client never saw Control depressed; lines={:?}",
+        app.lines()
+    );
+    assert_eq!(
+        app.count_with_tag("PREEDIT"),
+        preedits,
+        "the shortcut character must not be forwarded as preedit"
+    );
+    assert_eq!(adb::input_modifiers().expect("read modifiers"), "-");
+
+    assert_broker_ok(
+        adb::ic_commit_text("c").expect("commit swallowed composition"),
+        "ic-commit-text",
+    );
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        app.text_changed_count(),
+        text_changes,
+        "committing the swallowed composition must not insert its text"
+    );
+
+    app.stop()
+        .expect("wayland-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// The one-shot modifier applies only to the first character of a commit;
+/// the rest is ordinary text.
+#[test]
+fn test_toolbar_modifier_applies_to_first_character_of_commit() {
+    tawc_integration::helpers::test_init();
+    let mut app = start_wayland_debug_text_input(INPUT_BACKEND, "");
+
+    let modifier_events = app.payloads_with_tag("MODIFIERS").len();
+
+    assert_broker_ok(
+        adb::toggle_input_modifier("ctrl").expect("toggle ctrl"),
+        "toggle-input-modifier",
+    );
+    assert_broker_ok(
+        adb::ic_commit_text("cd").expect("commit 'cd'"),
+        "ic-commit-text",
+    );
+
+    app.wait_for_tag_value("KEY", "46", TIMEOUT)
+        .expect("Ctrl+C did not reach the client as a key");
+    assert!(
+        saw_control_modifier(&app, modifier_events),
+        "client never saw Control depressed; lines={:?}",
+        app.lines()
+    );
+    app.wait_for_text("d", TIMEOUT)
+        .expect("the remainder of the commit must be inserted as text");
+    assert!(
+        !app.payloads_with_tag("TEXT_CHANGED")
+            .iter()
+            .any(|p| p == "cd"),
+        "the whole commit must not be inserted; lines={:?}",
+        app.lines()
+    );
+
+    app.stop()
+        .expect("wayland-debug-app crashed or failed to stop cleanly");
+    assert_compositor_clean();
+}
+
+/// Gboard sends Enter as commitText("\n"). With a toolbar modifier armed it
+/// must be delivered as the modified key (nativeCommitText's bare Enter
+/// path would drop the modifier).
+#[test]
+fn test_toolbar_modifier_combines_with_ime_enter_commit() {
+    tawc_integration::helpers::test_init();
+    let mut app = start_wayland_debug_text_input(INPUT_BACKEND, "");
+
+    let modifier_events = app.payloads_with_tag("MODIFIERS").len();
+
+    assert_broker_ok(
+        adb::toggle_input_modifier("ctrl").expect("toggle ctrl"),
+        "toggle-input-modifier",
+    );
+    assert_broker_ok(
+        adb::ic_commit_text("\n").expect("commit newline"),
+        "ic-commit-text",
+    );
+
+    app.wait_for_tag_value("KEY", "Return", TIMEOUT)
+        .expect("Ctrl+Enter did not reach the client as a key");
+    assert!(
+        saw_control_modifier(&app, modifier_events),
+        "client never saw Control depressed; lines={:?}",
+        app.lines()
+    );
+    assert_eq!(
+        adb::input_modifiers().expect("read modifiers"),
+        "-",
+        "the modifier must be consumed by Enter"
+    );
+
+    app.stop()
+        .expect("wayland-debug-app crashed or failed to stop cleanly");
     assert_compositor_clean();
 }

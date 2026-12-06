@@ -26,6 +26,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
+use smithay::utils::{Logical, Rectangle};
 use wayland_protocols::wp::text_input::zv3::server::{
     zwp_text_input_manager_v3::{self, ZwpTextInputManagerV3},
     zwp_text_input_v3::{self, ZwpTextInputV3},
@@ -37,6 +38,24 @@ use crate::host::ActivityId;
 // ---------------------------------------------------------------------------
 // Android → Compositor text input events (via calloop channel)
 // ---------------------------------------------------------------------------
+
+/// Client-type-agnostic text target: the focused window can receive text
+/// (an enabled text-input-v3 client, or an X11 window that the compositor
+/// edits via XTEST). Hardware keys and soft-keyboard commits route through
+/// this instead of branching on the client type at every call site.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextTarget {
+    Wayland { surface: WlSurface, activity: ActivityId },
+    X11 { activity: ActivityId },
+}
+
+impl TextTarget {
+    pub fn activity(&self) -> &ActivityId {
+        match self {
+            TextTarget::Wayland { activity, .. } | TextTarget::X11 { activity } => activity,
+        }
+    }
+}
 
 pub enum TextInputEvent {
     /// Insert finalized text (from commitText or tab key). Replaces any
@@ -176,9 +195,13 @@ struct InstanceState {
     pending_change_cause: ChangeCause,
     pending_content_hint: u32,
     pending_content_purpose: u32,
+    pending_cursor_rect: Option<Rectangle<i32, Logical>>,
 
     // Current (committed) state
     enabled: bool,
+    /// Caret rectangle in surface-local coordinates (Wayland text-input).
+    /// Used to place fcitx's candidate window for Wayland clients.
+    cursor_rect: Option<Rectangle<i32, Logical>>,
     surrounding: Option<SurroundingText>,
     /// Most recently committed (hint, purpose). Defaults are (0, normal).
     /// Reset on enable per the protocol.
@@ -208,9 +231,13 @@ pub struct TextInputState {
     last_pushed_input_type: Option<(ActivityId, i32, i32)>,
     /// Activity whose X11 window has an open soft-keyboard session. X11
     /// has no text-input protocol, so the session is opened explicitly by
-    /// the touch gesture (long-press / double-tap) and closed when focus
-    /// leaves that window. Commits are typed through XTEST.
+    /// the input toolbar and closed when focus leaves that window. Commits
+    /// are typed through XTEST.
     x11_session: Option<ActivityId>,
+    /// Activity the input toolbar asked to show the Android keyboard for.
+    /// Soft-keyboard visibility is manual: nothing shows automatically when
+    /// a client enables text-input.
+    keyboard_requested: Option<ActivityId>,
     /// Whether `focused_surface` belongs to an X11 (Xwayland) window.
     focused_is_x11: bool,
     /// Host of the current keyboard focus as last reported by
@@ -228,6 +255,7 @@ impl TextInputState {
             keyboard_target: None,
             last_pushed_input_type: None,
             x11_session: None,
+            keyboard_requested: None,
             focused_is_x11: false,
             focused_activity: None,
         }
@@ -262,6 +290,12 @@ impl TextInputState {
     pub fn set_pending_disable(&mut self, id: &ObjectId) {
         if let Some(state) = self.instance_state.get_mut(id) {
             state.pending_disable = true;
+        }
+    }
+
+    pub fn set_pending_cursor_rect(&mut self, id: &ObjectId, rect: Rectangle<i32, Logical>) {
+        if let Some(state) = self.instance_state.get_mut(id) {
+            state.pending_cursor_rect = Some(rect);
         }
     }
 
@@ -318,6 +352,7 @@ impl TextInputState {
             state.enabled = false;
             state.surrounding = None;
             state.current_preedit = None;
+            state.cursor_rect = None;
             state.pending_content_hint = 0;
             state.pending_content_purpose = 0;
         } else if state.pending_enable {
@@ -325,6 +360,7 @@ impl TextInputState {
             // Per spec: enable resets all associated state.
             state.surrounding = None;
             state.current_preedit = None;
+            state.cursor_rect = None;
             state.content_hint = 0;
             state.content_purpose = 0;
             just_enabled = true;
@@ -335,6 +371,9 @@ impl TextInputState {
         // above produced).
         state.content_hint = state.pending_content_hint;
         state.content_purpose = state.pending_content_purpose;
+        if let Some(rect) = state.pending_cursor_rect.take() {
+            state.cursor_rect = Some(rect);
+        }
 
         // Apply pending surrounding text.
         let change_cause = state.pending_change_cause;
@@ -473,23 +512,68 @@ impl TextInputState {
         })
     }
 
-    /// Show/hide Android keyboard to match the focused enabled text input
-    /// or the open X11 soft-keyboard session. The target Activity is part
-    /// of the state so focus changes between Android tasks retarget the IME
-    /// even when text-input remains enabled.
-    fn sync_keyboard_target(&mut self) {
-        let desired = if self.focused_instance_enabled() {
-            self.focused_activity.clone()
-        } else {
-            match (&self.x11_session, &self.focused_activity) {
-                (Some(session), Some(activity))
-                    if self.focused_is_x11 && session == activity =>
-                {
-                    Some(session.clone())
-                }
-                _ => None,
-            }
+    /// The focused client's enabled Wayland text target, if any.
+    pub fn focused_wayland_target(&self) -> Option<TextTarget> {
+        if !self.focused_instance_enabled() {
+            return None;
+        }
+        let surface = self.focused_surface.clone()?;
+        let activity = self.focused_activity.clone()?;
+        Some(TextTarget::Wayland { surface, activity })
+    }
+
+    /// Commit final text to the focused Wayland text target. The hardware
+    /// IME (fcitx) uses this instead of the Android InputConnection path.
+    pub fn deliver_commit_string(&mut self, text: &str) -> bool {
+        let Some(surface) = self.focused_surface.clone() else {
+            return false;
         };
+        let mut sent = false;
+        for ti in &self.instances {
+            if !ti.id().same_client_as(&surface.id()) {
+                continue;
+            }
+            let Some(inst) = self.instance_state.get_mut(&ti.id()) else {
+                continue;
+            };
+            if !inst.enabled {
+                continue;
+            }
+            ti.preedit_string(None, 0, 0);
+            ti.commit_string(Some(text.to_string()));
+            inst.current_preedit = None;
+            ti.done(inst.commit_count);
+            sent = true;
+        }
+        sent
+    }
+
+    /// Caret rectangle (surface-local) of the focused enabled instance.
+    pub fn focused_cursor_rect(&self) -> Option<(WlSurface, Rectangle<i32, Logical>)> {
+        let surface = self.focused_surface.clone()?;
+        let client = surface.id();
+        for ti in &self.instances {
+            if !ti.id().same_client_as(&client) {
+                continue;
+            }
+            let Some(inst) = self.instance_state.get(&ti.id()) else {
+                continue;
+            };
+            if !inst.enabled {
+                continue;
+            }
+            if let Some(rect) = inst.cursor_rect {
+                return Some((surface, rect));
+            }
+        }
+        None
+    }
+
+    /// Show/hide the Android keyboard to match the toolbar's manual request.
+    /// Nothing shows automatically when a client enables text input: the
+    /// user controls visibility from the input toolbar.
+    fn sync_keyboard_target(&mut self) {
+        let desired = self.keyboard_requested.clone();
         if self.keyboard_target == desired {
             return;
         }
@@ -559,17 +643,25 @@ impl TextInputState {
     ) {
         self.focused_activity = focused_activity_id.cloned();
         self.focused_is_x11 = x11_focused;
-        // A soft-keyboard session belongs to one X11 window on one host;
-        // anything else ends it (the sync below hides the keyboard).
-        if !x11_focused
-            || self
-                .x11_session
-                .as_ref()
-                .is_some_and(|session| Some(session) != focused_activity_id)
-        {
-            if self.x11_session.take().is_some() {
-                crate::x11_ime_active_from_native(false);
+        // The manual keyboard request belongs to one Activity; focus moving
+        // away (including to no surface) drops it (sync then hides the
+        // keyboard). The toolbar can always request it again.
+        // The manual keyboard request belongs to one Activity; focus
+        // moving away (including to no surface) drops it (sync then hides
+        // the keyboard). The toolbar can always request it again.
+        if self.keyboard_requested.as_ref() != focused_activity_id {
+            self.keyboard_requested = None;
+        }
+        if x11_focused && self.keyboard_requested.as_ref() == focused_activity_id {
+            // Focus moved to an X11 window inside the requested Activity:
+            // keep the XTEST commit session in sync.
+            if self.x11_session.as_ref() != focused_activity_id {
+                if let Some(activity) = focused_activity_id {
+                    self.open_x11_session(activity.clone());
+                }
             }
+        } else {
+            self.x11_session = None;
         }
         if self.focused_surface.as_ref() == new_focus {
             self.sync_keyboard_target();
@@ -586,35 +678,72 @@ impl TextInputState {
 
     // --- X11 soft-keyboard session ---
 
-    /// Open the soft-keyboard session for `activity_id`'s focused X11
-    /// window and show the IME. Re-triggering while open re-shows it.
+    /// Open the X11 commit session for `activity_id`'s focused X11 window.
+    /// Visibility is separate (see [`Self::request_soft_keyboard`]).
     pub fn open_x11_session(&mut self, activity_id: ActivityId) {
-        let already_shown = self.keyboard_target.as_ref() == Some(&activity_id);
         self.x11_session = Some(activity_id.clone());
         self.focused_is_x11 = true;
         self.focused_activity = Some(activity_id.clone());
-        crate::x11_ime_active_from_native(true);
-        self.push_x11_input_type(&activity_id);
-        if already_shown {
-            show_keyboard(&activity_id);
-        } else {
-            self.sync_keyboard_target();
-        }
+        self.push_generic_input_type(&activity_id);
     }
 
     /// End the X11 soft-keyboard session (no-op when none is open).
     pub fn close_x11_session(&mut self) {
-        if self.x11_session.take().is_some() {
-            crate::x11_ime_active_from_native(false);
-            self.sync_keyboard_target();
-        }
+        self.x11_session = None;
     }
 
     pub fn x11_session_active(&self) -> bool {
         self.x11_session.is_some()
     }
 
-    fn push_x11_input_type(&mut self, activity_id: &ActivityId) {
+    /// Input toolbar: show the Android keyboard for `activity_id`. X11
+    /// focus opens the XTEST commit session; Wayland clients get their
+    /// text-input commits as usual (or just key events when they have no
+    /// enabled text-input instance). Always re-shows, even when the system
+    /// keyboard was dismissed with Back.
+    pub fn request_soft_keyboard(&mut self, activity_id: ActivityId) {
+        self.keyboard_requested = Some(activity_id.clone());
+        if self.focused_is_x11 && self.focused_activity.as_ref() == Some(&activity_id) {
+            if self.x11_session.as_ref() != Some(&activity_id) {
+                self.open_x11_session(activity_id.clone());
+            }
+        }
+        // Wayland: do not push a generic input type here. The Activity's
+        // EditorInfo already defaults to TYPE_CLASS_TEXT, and pushing would
+        // restartInput right as the client enables text-input (losing the
+        // Editable mirror mid-composition). The client's own content type
+        // arrives through the normal text-input path.
+        show_keyboard(&activity_id);
+        self.keyboard_target = Some(activity_id);
+    }
+
+    pub fn keyboard_requested_for(&self, activity: &ActivityId) -> bool {
+        self.keyboard_requested.as_ref() == Some(activity)
+    }
+
+    pub fn soft_keyboard_shown(&self) -> bool {
+        self.keyboard_target.is_some()
+    }
+
+    /// Whether the focused Wayland client has text input enabled. Used by
+    /// tests to wait for the client's content-type commit before showing
+    /// the keyboard (an early show would create an IC that the content-type
+    /// restart immediately replaces).
+    pub fn focused_text_input_enabled(&self) -> bool {
+        self.focused_instance_enabled()
+    }
+
+    /// Input toolbar / focus change: hide the keyboard and end the X11
+    /// commit session.
+    pub fn hide_soft_keyboard(&mut self) {
+        self.keyboard_requested = None;
+        self.x11_session = None;
+        if let Some(old) = self.keyboard_target.take() {
+            hide_keyboard(&old);
+        }
+    }
+
+    fn push_generic_input_type(&mut self, activity_id: &ActivityId) {
         let next = (
             activity_id.clone(),
             android_input_type::TYPE_CLASS_TEXT
@@ -1031,7 +1160,12 @@ impl Dispatch<ZwpTextInputV3, TextInputData> for TawcState {
             zwp_text_input_v3::Request::SetContentType { hint, purpose } => {
                 state.text_input_state.set_pending_content_type(&id, hint.into(), purpose.into());
             }
-            zwp_text_input_v3::Request::SetCursorRectangle { .. } => {}
+            zwp_text_input_v3::Request::SetCursorRectangle { x, y, width, height } => {
+                state.text_input_state.set_pending_cursor_rect(
+                    &id,
+                    Rectangle::new((x, y).into(), (width, height).into()),
+                );
+            }
             zwp_text_input_v3::Request::Commit => {
                 let focused_activity_id = state
                     .text_input_state
@@ -1039,6 +1173,7 @@ impl Dispatch<ZwpTextInputV3, TextInputData> for TawcState {
                     .as_ref()
                     .and_then(|surface| state.desktop.host_for_surface(surface));
                 state.text_input_state.commit(&id, focused_activity_id.as_ref());
+                state.sync_fcitx_focus();
             }
             zwp_text_input_v3::Request::Destroy => {
                 let focused_activity_id = state
@@ -1047,6 +1182,7 @@ impl Dispatch<ZwpTextInputV3, TextInputData> for TawcState {
                     .as_ref()
                     .and_then(|surface| state.desktop.host_for_surface(surface));
                 state.text_input_state.remove_instance(&id, focused_activity_id.as_ref());
+                state.sync_fcitx_focus();
             }
             _ => {}
         }

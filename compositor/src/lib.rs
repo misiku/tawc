@@ -782,6 +782,31 @@ pub extern "system" fn Java_me_phie_tawc_compositor_NativeBridge_nativeOnHardwar
     1
 }
 
+/// Input toolbar: ask the compositor to show the Android keyboard for this
+/// host (X11 windows get an XTEST editing session; Wayland keeps its
+/// text-input path).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_me_phie_tawc_compositor_NativeBridge_nativeRequestSoftKeyboard(
+    mut env: JNIEnv,
+    _class: JClass,
+    activity_id: JString,
+) {
+    let activity_id = jstring_to_id(&mut env, activity_id);
+    host::send_surface_event(SurfaceEvent::ShowSoftKeyboard { activity_id });
+}
+
+/// Input toolbar: arm/disarm "the next tap is a right click".
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_me_phie_tawc_compositor_NativeBridge_nativeSetRightClickNext(
+    mut env: JNIEnv,
+    _class: JClass,
+    activity_id: JString,
+    enabled: jboolean,
+) {
+    let activity_id = jstring_to_id(&mut env, activity_id);
+    host::send_surface_event(SurfaceEvent::SetRightClickNext { activity_id, enabled: enabled != 0 });
+}
+
 // ---------------------------------------------------------------------------
 // JNI: Text input events from Android InputConnection
 // ---------------------------------------------------------------------------
@@ -1314,26 +1339,11 @@ pub fn activate_activity_from_native(activity_id: &str) {
     call_native_bridge_string("activateActivity", activity_id);
 }
 
-/// Reverse-JNI: start the rootfs fcitx bridge (hardware key on an X11
-/// window, lazily on first use).
+/// Reverse-JNI: start the rootfs fcitx bridge (first hardware key on a
+/// text target, lazily).
 pub fn start_x11_ime_from_native() {
     with_native_bridge("startX11Ime", |env, class| {
         env.call_static_method(class, "startX11Ime", "()V", &[])?;
-        Ok(())
-    });
-}
-
-/// Reverse-JNI: the X11 soft-keyboard session opened/closed. While it is
-/// open the Activity lets hardware keys reach the Android IME instead of
-/// forwarding them to X11.
-pub fn x11_ime_active_from_native(active: bool) {
-    with_native_bridge("onX11ImeActive", |env, class| {
-        env.call_static_method(
-            class,
-            "onX11ImeActive",
-            "(Z)V",
-            &[jni::objects::JValue::Bool(active as jni::sys::jboolean)],
-        )?;
         Ok(())
     });
 }

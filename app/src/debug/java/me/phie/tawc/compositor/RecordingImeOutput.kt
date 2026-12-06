@@ -67,14 +67,20 @@ class RecordingImeOutput : ImeOutput {
 
     override fun showSoftInput(view: View) {
         synchronized(_calls) { _calls += Call.ShowSoftInput }
+        // Like the real IMM, showing the keyboard for the editor that is
+        // already bound must not tear the InputConnection down and rebuild
+        // it: tests issue broker IC calls concurrently with focus-replay
+        // show requests and would otherwise race a null connection.
+        if (testInputConnection?.targetsView(view) == true) return
         bindTestInputConnection(view)
     }
 
     override fun hideSoftInput(view: View) {
         synchronized(_calls) { _calls += Call.HideSoftInput }
-        if (hiddenInputConnection == null) {
-            hiddenInputConnection = testInputConnection
-        }
+        // Keep the most recently active connection as the "hidden" one:
+        // a later begin/commit cycle can create a newer IC, and tests
+        // expect the defensive finish to reach that one.
+        hiddenInputConnection = testInputConnection ?: hiddenInputConnection
         testInputConnection = null
         val active = NativeBridge.activeInputConnection
         if (active === hiddenInputConnection || active?.targetsView(view) == true) {

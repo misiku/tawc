@@ -89,6 +89,10 @@ like a mouse implicit grab, and rests there after the lift with no leave
 leaves the slop or lifts, so a still finger can become a long press instead.
 One `Full` gesture at a time; extra fingers on a `Full` window are dropped.
 
+**No extra gestures.** TAWC does not define long-press/double-tap/two-finger
+shortcuts beyond the emulation modes above; the soft keyboard and right
+click are explicit input-toolbar actions.
+
 **Which mode a touch gets** is decided at touch-down from the hit surface:
 the launch override for the client's session id (`/proc/<pid>/stat`, like
 launch matching), else the override of the host the window is on, else the
@@ -100,6 +104,51 @@ is Xwayland). Launches with no reserved host (no splash) get no override.
 Host entries go with `ActivityDestroyed`; session entries are overwritten
 when a new launch reuses the id. `query-state` reports `pointer_emulation`
 (global), `last_touch_emulation` and `touch_downs`.
+
+## Input Toolbar
+
+Every `CompositorActivity` (one per GUI window) hosts a draggable,
+translucent `InputToolbar` overlay above the SurfaceView
+(`app/src/main/java/me/phie/tawc/compositor/InputToolbar.kt`). It is
+non-focusable, so tapping it never takes window focus from the editor or
+dismisses the IME, and it is shown when the launch splash is gone.
+
+- Collapsed: a 44 dp pill; tap expands, tap the expanded header collapses.
+  Drag the pill/header to move it; the position is stored as fractions of
+  the available range in `Settings.inputToolbarX/Y` (default near the
+  top-left), while the collapsed/expanded state is per-instance.
+- **Keyboard**: `nativeRequestSoftKeyboard` → `ShowSoftKeyboard` →
+  `TextInputState::request_soft_keyboard`. This is the only way the Android
+  keyboard appears (no touch gesture, no automatic show when a client
+  enables text-input). X11 opens an XTEST editing session; Wayland uses its
+  text-input protocol, or only key events when it has no text input.
+  Android's IME overlays the desktop: the Activity does not fold the IME
+  inset into the SurfaceView, so showing the keyboard does not resize the
+  output or recreate client swapchains.
+- **Right click**: arms `pointer_emulation.right_click_next` for this Activity;
+  the next touch-down sends `BTN_RIGHT` at that point and is swallowed
+  (no `wl_touch`, no left click). The flag is one-shot; the toolbar clears
+  its highlight on the next touch or when the window loses focus. Arming it
+  makes the seat advertise `wl_pointer` even in `None` mode; the capability
+  is kept until no GUI hosts remain (removing it under a live client makes
+  some clients treat the seat as gone).
+- **Combo**: expands a key pad (`ESC TAB CTRL ALT SHIFT BKSP ENTER DEL` and
+  arrows/HOME/END/PGUP/PGDN). CTRL/ALT/SHIFT are one-shot modifiers stored
+  in the app-wide `InputModifiers` singleton: the next input — a toolbar
+  key, a key event the Android IME sends through `TawcInputConnection`
+  (Backspace/Enter/arrows), or the first character the IME commits or
+  starts composing — is delivered with those modifiers held, then they
+  clear. Committed characters are converted by `TawcInputConnection` into
+  real key events (`Ctrl`+'c' reaches the app as Ctrl+C, not as the text
+  `c`; `Shift`+letter gives an upper-case key). ASCII letters ignore the
+  Shift that upper case implies, so Gboard's auto-capitalisation cannot
+  turn Ctrl+C into Ctrl+Shift+C; punctuation keeps the Shift a US layout
+  needs. Remaining characters of the same commit are committed as text,
+  matching the terminal extra-keys rule that a one-shot modifier applies
+  to the next character only. When Gboard starts a composition
+  (`setComposingText`) instead of committing, the first character is
+  delivered immediately as a key and the composition's later text is
+  swallowed, so the shortcut does not wait for space/suggestion.
 
 ## Pointer Input
 
@@ -358,14 +407,13 @@ variant delegates to `X11Surface`, which issues `XSetInputFocus` +
 Pointer/touch focus stays `WlSurface` (Xwayland's binding already delivers
 `wl_pointer`/`wl_touch`). Touch taps only click in `Full` pointer emulation;
 the default `Hover` moves the pointer without a button, for X11 and Wayland
-alike. X11 text input has two paths (notes/xwayland.md "X11 text input"):
-the Android soft keyboard opens on a long-press (Hover/None) or double-tap
-(Full) on an X11 window and its commits are typed into the focused client
-via XTEST; hardware keys go through a rootfs fcitx5 D-Bus bridge while an
-X11 window has focus, so composition and candidates from whichever fcitx
-engines the user installs work without XIM. In Full emulation the second tap of the double-tap is
-swallowed; a real double click inside an X11 app therefore also opens the
-keyboard.
+alike. Text input has two paths (notes/xwayland.md "X11 text input"):
+the Android soft keyboard is opened only by the input toolbar's Keyboard action
+and its commits are typed into the focused client via XTEST for X11 and
+text-input-v3 for Wayland; hardware keys go through a rootfs fcitx5 D-Bus
+bridge for both client types, so composition and candidates from whichever
+fcitx engines the user installs work without XIM. There are no IME touch
+gestures.
 
 ## Android Back Button
 

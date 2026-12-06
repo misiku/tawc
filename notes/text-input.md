@@ -133,6 +133,17 @@ the same `KEY_ENTER` path — Gboard sends Enter that way. Anything outside the
 table (media keys, gamepad buttons, Android-specific BACK/HOME/MENU) is left
 to Android on the hardware path and logged/dropped on the IME path.
 
+Toolbar one-shot CTRL/ALT/SHIFT also apply to IME characters. When a
+modifier is armed, `TawcInputConnection.commitText` converts the first
+committed code point into a real key event with the modifiers held (so
+Ctrl+C reaches the app as a shortcut instead of the text `c`) and commits
+the rest of the commit as text. Because Gboard often starts a composition
+before committing a word, `setComposingText` does the same for a fresh
+single-character composition and swallows that composition's later
+text/preedit. The modifier is consumed by that first character, matching
+the terminal extra-keys behavior; `commitText("\n")` with a modifier is
+intercepted in Kotlin before `nativeCommitText` sees it.
+
 ### BaseInputConnection and Editable
 
 `TawcInputConnection` extends `BaseInputConnection(view, true)` (fullEditor=true), which maintains an internal `Editable` buffer. The IME (Gboard, OpenBoard, etc.) queries this buffer via `getTextBeforeCursor`, `getTextAfterCursor`, and `getExtractedText` to drive predictions, autocorrect, and word-boundary detection. **The Editable must mirror the Wayland client's actual text** for those features to work — otherwise the IME's internal model drifts from reality and autocorrect/composing/delete operate on the wrong positions.
@@ -160,26 +171,36 @@ Related invariant caveat: for Qt-style clients, the compositor's stored `state.s
 
 With `fullEditor=true`, `mFallbackMode=false`, so `sendCurrentText()` is a no-op — calling `super` does NOT cause duplicate input via key events.
 
-### Showing/hiding the keyboard
+### Showing/hiding the keyboard (manual, toolbar-only)
 
-- When the focused text input instance is enabled and has a host Activity:
-  `onShowKeyboard(activityId)` → matching Activity's
-  `InputMethodManager.showSoftInput()`.
-- When that target disappears or disables text input:
-  `onHideKeyboard(activityId)` → matching Activity's
-  `InputMethodManager.hideSoftInputFromWindow()`.
-- Keyboard visibility is tracked as `keyboard_target: Option<ActivityId>`,
-  not as a process-global boolean. Retargeting from one Android task to
-  another emits `hide(old)` + `show(new)` even if text input remains
-  logically enabled.
-- `CompositorActivity` opts into edge-to-edge drawing, so it must apply
-  `WindowInsetsCompat.Type.ime()` itself. The IME inset is folded into the
-  `SurfaceView` padding even in compositor fullscreen mode; that shrinks the
-  Android surface and sends a Wayland configure instead of letting clients draw
-  under the soft keyboard. The Activity also sets `stateHidden|adjustResize`:
-  the compositor asks for the keyboard explicitly when a Wayland text-input
-  instance enables, so Android should not auto-show it merely because the
-  focused `SurfaceView` is an IME-capable editor.
+- The Android keyboard is **never shown automatically**. A client enabling
+  text-input only updates the editor state; visibility is controlled by the
+  input toolbar's Keyboard button.
+- The toolbar calls `nativeRequestSoftKeyboard(activityId)` →
+  `SurfaceEvent::ShowSoftKeyboard` → `TextInputState::request_soft_keyboard`:
+  - X11 focus on that Activity: opens the XTEST editing session and pushes a
+    generic `TYPE_CLASS_TEXT | NO_SUGGESTIONS` EditorInfo.
+  - Wayland client with an enabled text-input instance: keeps the app's own
+    content type (pushing a generic type would `restartInput` and drop the
+    Editable mirror).
+  - Wayland client without text input: pushes the generic type; Enter,
+    Backspace, and arrow key events still reach the client, character
+    commits are dropped.
+  - Always calls `show_keyboard(activity)` (also re-shows after the system
+    dismissed the keyboard with Back).
+- Hide happens when focus leaves that Activity, the Activity is destroyed,
+  or the X11 session ends; `keyboard_target: Option<ActivityId>` still
+  dedupes show/hide pairs.
+- `CompositorActivity` uses `stateHidden|adjustNothing` and deliberately
+  does **not** fold `WindowInsetsCompat.Type.ime()` into the SurfaceView
+  padding. The keyboard overlays the desktop instead of resizing it: no
+  smaller `surfaceChanged`, no output-mode change, no client swapchain
+  reconfigure.
+- `NativeBridge.pendingKeyboardShownByActivity` is sticky by Activity:
+  it records show/hide requests that arrive before that exact
+  `CompositorActivity` registers with `CompositorService`, then replays
+  only that Activity's pending show on registration and again when the
+  Activity gains window focus.
 - `NativeBridge.pendingKeyboardShownByActivity` is sticky by Activity:
   it records show/hide requests that arrive before that exact
   `CompositorActivity` registers with `CompositorService`, then replays
@@ -352,24 +373,29 @@ Hints add flags on TEXT-class fields: `auto_capitalization` → `FLAG_CAP_SENTEN
 
 Every bind (`restartInput`, or a compositor window gaining focus) returns an `InputBindResult` carrying a fresh dup of the process's IME session channel. `InputMethodManager.updateInputChannelLocked` (Android 14 and 15) sees the same token as `mCurChannel` and returns without disposing the dup, so it lives until GC runs `InputChannel`'s cleaner. The app's Java heap is quiet, so a dozen or so can pile up on one `SOCK_SEQPACKET` inode. They are not leaked: forcing a GC (`kill -10 <pid>` as root) drops them back to 1 (checked on OnePlus 9, 2026-10-08). The app can't dispose them without hidden APIs, so they're left alone. Leak checks count each socket once for this reason (`helpers::app_fd_targets`).
 
-## X11 physical keyboard (fcitx D-Bus bridge)
+## Hardware keyboard IME (fcitx D-Bus bridge, both client types)
 
 `compositor/src/x11_ime.rs` forwards hardware keys to a rootfs helper that
-holds an fcitx5 D-Bus input context; handled keys never reach X11, commits
-come back as text and are typed with XTEST. See notes/xwayland.md "X11 text
-input" for the architecture and `ime-bridge/tawc-ime-bridge.c` for the
-wire protocol.
+holds an fcitx5 D-Bus input context. The bridge is offered keys whenever the
+keyboard focus is a `TextTarget`: an ordinary X11 window, or a Wayland
+client with an enabled text-input instance (`TextInputState::
+focused_wayland_target`). Handled presses and their releases never reach the
+client; commits are delivered to the target (XTEST for X11, `commit_string`
+for Wayland). Focus changes are mirrored to fcitx (`FocusIn`/`FocusOut` +
+`Reset`), so candidates belong to the current target only. See
+notes/xwayland.md "X11 text input" for the architecture and
+`ime-bridge/tawc-ime-bridge.c` for the wire protocol.
 
 ## X11 editing session
 
 X11 windows have no text-input protocol. Instead `TextInputState` tracks an
-`x11_session: Option<ActivityId>` opened by a touch gesture (long-press in
-Hover/None pointer emulation, double-tap in Full; see notes/xwayland.md
-"X11 text input"). While it is open, `sync_keyboard_target` treats it as an
-enabled text target: it shows the IME, pushes a generic
-`TYPE_CLASS_TEXT | NO_SUGGESTIONS` EditorInfo, and notifies Android
-(`NativeBridge.onX11ImeActive`) so the SurfaceView lets hardware keys reach
-the IME instead of forwarding them to X11. Routed events:
+`x11_session: Option<ActivityId>` opened by the input toolbar's Keyboard button
+(`request_soft_keyboard`) when the focused window is X11; see
+notes/xwayland.md "X11 text input". While it is open, it pushes a generic
+`TYPE_CLASS_TEXT | NO_SUGGESTIONS` EditorInfo so the IME has an editor; the
+keyboard shows/hides through the manual request above. Hardware keys do not
+go to the Android IME in this session: the compositor routes them to fcitx
+for both client types (see the section above). Routed events:
 
 - `CommitString{text, delete_before, delete_after}` → Backspaces, Deletes,
   then `text` typed through XTEST (`compositor/src/x11_text.rs`).
@@ -395,7 +421,9 @@ Xwayland stops (there is no IME-dismissed signal; re-triggering re-shows).
 **The rule: tests interact with the system through Android input entry points or as an app, never inside the compositor.**
 
 - **As a soft keyboard**: test driver calls go through the focused activity's active `TawcInputConnection` via broker `ic-*` actions (`ic-commit-text`, `ic-replace-text`, `ic-set-composing-text`, `ic-set-composing-region`, `ic-finish-composing`, `ic-set-selection`, `ic-delete-surrounding-text`, `ic-delete-surrounding-text-codepoints`, `ic-send-key-event`) — the same Kotlin entry points the system IMM dispatches Gboard / OpenBoard / AOSP-latin events through. Broker actions fail loudly if there is no matching active IC or if the IC method returns `false`, except for tests that intentionally assert a public Android-contract rejection.
-- **As a hardware keyboard**: `hardware-key` dispatches `KeyEvent`s through the focused Activity's pre-IME then normal dispatch, like Android's USB/Bluetooth keyboard path minus the IME stage.
+- **As a hardware keyboard**: `hardware-key` dispatches `KeyEvent`s through the focused Activity's pre-IME then normal dispatch, like Android's USB/Bluetooth keyboard path minus the IME stage. The compositor offers them to fcitx and forwards whatever it does not consume.
+- **As a touchscreen**: `inject-touch` kinds `tap-logical`, `drag-logical`, `multitouch`, plus `inject-pointer` for the real-mouse path. Touch does not open the keyboard; the input toolbar does.
+- **For the hardware IME and toolbar**: `set-test-fcitx-pinyin enabled=true|false` installs/removes a marked test profile in the open rootfs (the user's own profile is backed up and restored) and restarts the bridge; `show-soft-keyboard` requests the keyboard like the toolbar button; `set-right-click-next` arms the one-shot right click; `toggle-input-modifier` / `get-input-modifiers` drive the toolbar's one-shot CTRL/ALT/SHIFT; `ime-show-count` reports the `showSoftInput` calls `RecordingImeOutput` recorded.
 - **As an app**: assertions go through `wayland-debug-app`'s observed `TAWC_DEBUG:…` events — `TEXT_CHANGED`, `PREEDIT`, `CURSOR_POS`, `KEY`, `COMMIT`, `DELETE_SURROUNDING`, `DONE`. That's what a real wayland client running under our compositor sees. The `text-input-echo-preedit` mode models Qt/KTextEditor clients that include the active preedit in surrounding-text reports.
 - **As the IME's eyes**: the broker `ime-selection-updates` action dumps the `updateSelection` calls recorded by `RecordingImeOutput` — the editor→IME boundary the system IME watches. Tests use it to assert no spurious "composition ended" (`composing = -1,-1`) signal fires mid-composition, and to model the defensive `finishComposingText` a real IME issues when it does.
 - Tests must not assert private Rust or Kotlin state such as the Editable contents, composing spans, `wireCursor`, `lastSyncedCursor`, or text-input structs. Mirror drift should be exposed by follow-up IC actions whose client-visible result would land wrong if Android's editor model had diverged.

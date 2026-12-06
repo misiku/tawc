@@ -27,6 +27,8 @@ object Settings {
     private const val KEY_TERMINAL_SCALE = "terminal_scale"
     private const val KEY_XWAYLAND = "xwayland"
     private const val KEY_POINTER_EMULATION = "pointer_emulation"
+    private const val KEY_INPUT_TOOLBAR_X = "input_toolbar_x"
+    private const val KEY_INPUT_TOOLBAR_Y = "input_toolbar_y"
     private const val KEY_OPEN_DISTRO = "open_distro"
     private const val KEY_REMOTE_RELAY = "remote_relay"
     private const val KEY_REMOTE_IDLE_CLOSE = "remote_idle_close"
@@ -44,6 +46,8 @@ object Settings {
     const val MAX_TERMINAL_SCALE = 2.0f
     const val TERMINAL_SCALE_STEP = 0.1f
     const val DEFAULT_TERMINAL_SCALE = 1.0f
+    const val DEFAULT_INPUT_TOOLBAR_X = 0.02f
+    const val DEFAULT_INPUT_TOOLBAR_Y = 0.02f
     const val DEFAULT_REMOTE_RELAY = "https://sshyeet.com"
     const val REMOTE_IDLE_SECONDS = 5 * 60L
     const val REMOTE_MODE_LOCAL = "local"
@@ -60,6 +64,9 @@ object Settings {
         var terminalScale: Float
         var xwayland: Boolean
         var pointerEmulation: PointerEmulation
+        /** Input-toolbar position as fractions of the available range. */
+        var inputToolbarX: Float
+        var inputToolbarY: Float
         var openDistroId: String?
         var remoteRelay: String
         var remoteIdleClose: Boolean
@@ -113,6 +120,18 @@ object Settings {
                 ?: PointerEmulation.DEFAULT
             set(value) {
                 prefs.edit { putString(KEY_POINTER_EMULATION, value.key) }
+            }
+
+        override var inputToolbarX: Float
+            get() = prefs.getFloat(KEY_INPUT_TOOLBAR_X, DEFAULT_INPUT_TOOLBAR_X)
+            set(value) {
+                prefs.edit { putFloat(KEY_INPUT_TOOLBAR_X, value) }
+            }
+
+        override var inputToolbarY: Float
+            get() = prefs.getFloat(KEY_INPUT_TOOLBAR_Y, DEFAULT_INPUT_TOOLBAR_Y)
+            set(value) {
+                prefs.edit { putFloat(KEY_INPUT_TOOLBAR_Y, value) }
             }
 
         override var openDistroId: String?
@@ -174,6 +193,8 @@ object Settings {
             set(value) { field = snapTerminalScale(value) }
         @Volatile override var xwayland: Boolean = true
         @Volatile override var pointerEmulation: PointerEmulation = PointerEmulation.DEFAULT
+        @Volatile override var inputToolbarX: Float = DEFAULT_INPUT_TOOLBAR_X
+        @Volatile override var inputToolbarY: Float = DEFAULT_INPUT_TOOLBAR_Y
         @Volatile override var openDistroId: String? = null
         @Volatile override var remoteRelay: String = DEFAULT_REMOTE_RELAY
         @Volatile override var remoteIdleClose: Boolean = true
@@ -258,6 +279,15 @@ object Settings {
     var pointerEmulation: PointerEmulation
         get() = requireStore().pointerEmulation
         set(value) { requireStore().pointerEmulation = value }
+
+    /** Input-toolbar position, as fractions of the draggable range. */
+    var inputToolbarX: Float
+        get() = requireStore().inputToolbarX.coerceIn(0f, 1f)
+        set(value) { requireStore().inputToolbarX = value.coerceIn(0f, 1f) }
+
+    var inputToolbarY: Float
+        get() = requireStore().inputToolbarY.coerceIn(0f, 1f)
+        set(value) { requireStore().inputToolbarY = value.coerceIn(0f, 1f) }
 
     /**
      * Install id the home screen shows. May be stale (uninstalled);

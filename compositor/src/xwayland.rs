@@ -428,6 +428,10 @@ fn start_xwayland(
                     data.xwm = Some(wm);
                     data.xdisplay = Some(display_number);
                     info!("xwayland: X11Wm attached, DISPLAY=:{}", display_number);
+                    if data.fcitx_start_after_xwayland {
+                        data.fcitx_start_after_xwayland = false;
+                        crate::start_x11_ime_from_native();
+                    }
                 }
                 Err(e) => {
                     error!("xwayland: X11Wm::start_wm failed: {}", e);
@@ -512,12 +516,24 @@ fn cleanup_xwayland_runtime_state(state: &mut TawcState) {
     state.xwayland_client = None;
     // Every X11Surface is about to die with the Xwayland connection; drop
     // keyboard focus so no leave/activation is attempted on it, and end
-    // any soft-keyboard session targeting an X11 window.
-    state.set_keyboard_focus(None);
+    // any soft-keyboard session targeting an X11 window. A Wayland
+    // client's focus must survive Xwayland idling out underneath it.
+    let x11_focused = matches!(
+        state
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus()),
+        Some(crate::compositor::TawcKeyboardFocus::X11(_))
+    );
+    if x11_focused {
+        state.set_keyboard_focus(None);
+    }
     state.text_input_state.close_x11_session();
     state.x11_text = None;
     state.x11_ime = None;
-    state.x11_ime_keys.clear();
+    state.fcitx_keys.clear();
+    state.fcitx_focus = None;
+    state.fcitx_start_after_xwayland = false;
 
     let clear_x11_clipboard = current_data_device_selection_userdata(&state.seat)
         .as_deref()
@@ -1001,6 +1017,13 @@ pub(crate) fn is_auxiliary_x11_surface(surface: &X11Surface) -> bool {
     }
 }
 
+/// fcitx's candidate/preedit input window (X11 override-redirect, class
+/// "fcitx"). It is displayed over whichever host is focused and must be
+/// clickable by touch in every pointer-emulation mode.
+pub(crate) fn is_fcitx_ui_surface(surface: &X11Surface) -> bool {
+    surface.is_override_redirect() && surface.class().to_ascii_lowercase().contains("fcitx")
+}
+
 /// Match a mapping X11 root window to a reserved launch: by the session of
 /// its `_NET_WM_PID` (the Wayland client is Xwayland, so credentials don't
 /// help), else by WM_CLASS.
@@ -1071,6 +1094,7 @@ fn assign_host_for_x11(
         // to ride, mint an invisible one: the window stays unrendered until
         // a real host exists, which is preferable to a black recents card.
         let host = parent_host
+            .or_else(|| state.text_target_host())
             .or_else(|| fallback_host_for_x11(state, surface))
             .unwrap_or_else(crate::host::new_activity_id);
         return crate::desktop::HostAssignment { host, spawn_activity: false };

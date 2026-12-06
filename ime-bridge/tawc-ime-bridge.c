@@ -14,9 +14,10 @@
  *
  * Frame format (little endian, same as the aarch64 clients):
  *   type:u8, len:u32, payload[len]
- *   K: keycode:u32 keysym:u32 state:u32 time:u32 release:u8
+ *   K: keycode:u32 keysym:u32 state:u32 time:u32 release:u8 seq:u32
  *   R: x:i32 y:i32 w:i32 h:i32
- *   H: handled:u8
+ *   G: focused:u8  (FocusIn / FocusOut+Reset for the input context)
+ *   H: handled:u8 seq:u32
  *   C: utf-8 text
  *   F: keysym:u32 keycode:u32 state:u32 release:u8
  *
@@ -195,6 +196,16 @@ static void set_cursor_rect(int32_t x, int32_t y, int32_t w, int32_t h) {
     dbus_message_unref(msg);
 }
 
+static void focus_call(const char *method) {
+    DBusMessage *msg = dbus_message_new_method_call(IM_SERVICE, ic_path, IC_IFACE, method);
+    if (!msg)
+        return;
+    DBusMessage *r = dbus_connection_send_with_reply_and_block(bus, msg, 500, NULL);
+    if (r)
+        dbus_message_unref(r);
+    dbus_message_unref(msg);
+}
+
 static int process_key(uint32_t keycode, uint32_t keysym, uint32_t state,
                        uint32_t time, uint8_t release) {
     DBusMessage *msg = dbus_message_new_method_call(IM_SERVICE, ic_path, IC_IFACE,
@@ -280,6 +291,13 @@ static void handle_client_frame(void) {
                          (uint8_t)((seq >> 16) & 0xff),
                          (uint8_t)((seq >> 24) & 0xff) };
         send_frame('H', h, sizeof(h));
+    } else if (head[0] == 'G' && len == 1) {
+        if (payload[0]) {
+            focus_call("FocusIn");
+        } else {
+            focus_call("FocusOut");
+            focus_call("Reset");
+        }
     } else if (head[0] == 'R' && len == 16) {
         int32_t x, y, w, h;
         memcpy(&x, payload, 4);
