@@ -250,6 +250,19 @@ and `devicePixelRatio=3` (native-resolution rendering). Limits:
 - Surfaceless EGL only exposes pbuffer configs, so this is an
   offscreen-GL/raster/WebGL path, not a window-surface path.
 
+Electron apps need two more pieces. Their `code` binary carries an RPATH
+of its own directory, so zink's `dlopen("libvulkan.so.1")` picks the
+bundled Khronos loader (no ICDs) instead of libhybris; export
+`LD_PRELOAD=/usr/lib/hybris/libvulkan.so.1`. And unlike a browser page,
+VS Code's Monaco editor only enables touch scrolling when Blink's touch
+event API is on (`'ontouchstart' in window`), so pass
+`--touch-events=enabled`; `navigator.maxTouchPoints` stays 0 under X11
+and is not the right signal. The launcher now adds the preload, the
+ANGLE/EGL and touch flags, and (unless the entry chose an ozone
+platform) `--ozone-platform=x11 --disable-high-precision-scrolling`
+automatically for Chromium-family entries on this backend; see
+notes/launcher.md.
+
 Not supported: **GLX**. tawc's Xwayland is GLAMOR/DRI3-free and
 advertises no GLX extension (`glxinfo`: "couldn't find RGB GLX
 visual"), so `glxgears`/GLX-only apps cannot work even with Mesa's

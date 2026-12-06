@@ -76,6 +76,19 @@ screen"), plus pinned shortcuts.
    `--disable-high-precision-scrolling` because Chromium's XInput2
    smooth-scroll path does not produce wheel events under Xwayland (its
    XInput1 path consumes Xwayland's core wheel buttons).
+   On the `libhybris-zink` backend the same pak probe also exports
+   `LD_PRELOAD=/usr/lib/hybris/libvulkan.so.1` (appending any entry
+   `LD_PRELOAD`) and appends
+   `--use-gl=angle --use-angle=gl-egl --touch-events=enabled`. The
+   preload is required because Electron's binary has an RPATH that makes
+   zink's `dlopen("libvulkan.so.1")` load the bundled Khronos loader
+   (no ICDs → `VK_ERROR_INCOMPATIBLE_DRIVER`). Unless the entry already
+   picks an ozone platform, it also appends `--ozone-platform=x11
+   --disable-high-precision-scrolling`; X11 is the only GPU-compositing
+   path. An explicit `--ozone-platform=wayland` is respected (GPU
+   raster/WebGL, software compositing).
+   `--force-device-scale-factor` is not forced on this automatic path:
+   Xwayland's `Xft.dpi` already supplies the GUI scale.
    `UserRootfsSession` holds a session reason while the process lives.
    The pane clears the query and drops the IME (a 500 ms debounce stops
    a hardware Enter's key event + editor action double-launching); the

@@ -23,7 +23,12 @@ class EntryLauncherTest {
     }
 
     /** Runs [guiCommand] for `app` through bash; returns the args `app` saw. */
-    private fun argsSeen(chromium: Boolean, exec: String = "app --x", dsf: Float = 1f): String {
+    private fun argsSeen(
+        chromium: Boolean,
+        exec: String = "app --x",
+        dsf: Float = 1f,
+        zinkGpu: Boolean = false,
+    ): String {
         val root = tmp.newFolder()
         val out = File(root, "args")
         val real = File(root, "opt/app/app").apply {
@@ -34,7 +39,8 @@ class EntryLauncherTest {
         if (chromium) File(real.parentFile, "chrome_100_percent.pak").writeText("")
         val bin = File(root, "bin").apply { mkdirs() }
         Files.createSymbolicLink(File(bin, "app").toPath(), real.toPath())
-        val script = "PATH=${bin.path}:/usr/bin:/bin; " + EntryLauncher.guiCommand(exec, deviceScaleFactor = dsf)
+        val script = "PATH=${bin.path}:/usr/bin:/bin; " +
+            EntryLauncher.guiCommand(exec, deviceScaleFactor = dsf, zinkGpu = zinkGpu)
         val proc = ProcessBuilder("bash", "-c", script).start()
         assertEquals(0, proc.waitFor())
         return out.readText().trim()
@@ -45,6 +51,55 @@ class EntryLauncherTest {
 
     @Test
     fun otherAppsUntouched() = assertEquals("--x", argsSeen(chromium = false))
+
+    /** zink + Chromium with no explicit platform: X11 ozone, GPU EGL, touch. */
+    @Test
+    fun zinkChromiumGetsX11GpuFlags() = assertEquals(
+        "--x --no-sandbox --use-gl=angle --use-angle=gl-egl --touch-events=enabled " +
+            "--ozone-platform=x11 --disable-high-precision-scrolling",
+        argsSeen(chromium = true, zinkGpu = true),
+    )
+
+    /** An explicit X11 entry keeps the existing DPR/scroll logic. */
+    @Test
+    fun zinkChromiumExplicitX11KeepsDprAndScroll() = assertEquals(
+        "--x --ozone-platform=x11 --no-sandbox --force-device-scale-factor=3.0 " +
+            "--disable-high-precision-scrolling --use-gl=angle --use-angle=gl-egl " +
+            "--touch-events=enabled",
+        argsSeen(
+            chromium = true,
+            exec = "app --x --ozone-platform=x11",
+            dsf = 3f,
+            zinkGpu = true,
+        ),
+    )
+
+    /** An explicit Wayland entry is respected: GPU raster/touch, no X11. */
+    @Test
+    fun zinkChromiumExplicitWaylandKeepsWayland() = assertEquals(
+        "--x --ozone-platform=wayland --no-sandbox --use-gl=angle --use-angle=gl-egl " +
+            "--touch-events=enabled",
+        argsSeen(
+            chromium = true,
+            exec = "app --x --ozone-platform=wayland",
+            dsf = 3f,
+            zinkGpu = true,
+        ),
+    )
+
+    @Test
+    fun zinkNonChromiumUntouched() =
+        assertEquals("--x", argsSeen(chromium = false, zinkGpu = true))
+
+    /** The preload only exists on the zink path. */
+    @Test
+    fun zinkGpuPreloadsLibhybrisVulkan() {
+        val withGpu = EntryLauncher.guiCommand("app --x", zinkGpu = true)
+        val withoutGpu = EntryLauncher.guiCommand("app --x")
+        assertEquals(true, withGpu.contains("LD_PRELOAD=/usr/lib/hybris/libvulkan.so.1"))
+        assertEquals(true, withGpu.contains("\${LD_PRELOAD:+:\$LD_PRELOAD}"))
+        assertEquals(false, withoutGpu.contains("LD_PRELOAD="))
+    }
 
     @Test
     fun chromiumX11GetsForcedDpr() = assertEquals(

@@ -132,3 +132,24 @@ renderer.
 `gpu_compositing` remains `disabled_software`: Wayland browser-window
 buffers need GBM/dmabuf, so Chromium presents via `wl_shm` (software
 compositing). X11 ozone remains the only GPU-compositing path.
+
+## Update 2026-12-06: Electron and the launcher
+
+Electron apps hit one extra snag: the `code` binary has an RPATH of its
+own directory, so zink's `dlopen("libvulkan.so.1")` loads VS Code's
+bundled Khronos loader (no ICDs) and fails with
+`VK_ERROR_INCOMPATIBLE_DRIVER`. `LD_PRELOAD=/usr/lib/hybris/libvulkan.so.1`
+loads libhybris's loader first, after which zink initializes.
+
+VS Code's Monaco editor also needs `--touch-events=enabled` for touch
+scrolling: X11 delivers touch events, but Blink only exposes the touch
+API (`'ontouchstart'`) with that switch; `navigator.maxTouchPoints` stays
+0 and is not a reliable signal.
+
+`EntryLauncher.guiCommand` now adds both, plus
+`--use-gl=angle --use-angle=gl-egl` and (unless the entry selects an
+ozone platform) `--ozone-platform=x11 --disable-high-precision-scrolling`,
+for Chromium-family entries when the backend is `libhybris-zink`.
+Explicit `--ozone-platform=wayland` entries keep Wayland. The
+first-run sign-in onboarding overlay can cover the editor and swallow
+mouse/touch input; dismiss it before judging scrolling.

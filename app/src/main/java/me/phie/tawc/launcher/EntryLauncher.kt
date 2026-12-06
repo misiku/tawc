@@ -165,10 +165,15 @@ object EntryLauncher {
         LAUNCH_SCOPE.launch {
             val token = if (splash) LaunchRegistry.reserve(appContext, launch) else null
             if (token == null) LaunchRegistry.dispatch(launch.id, LaunchEvent.Detached)
+            val backend = graphics ?: Settings.graphicsBackend
             val proc = try {
                 UserRootfsSession.startInside(
                     appContext, method, rootfs,
-                    guiCommand(entry.exec, token, entry.env, Settings.outputScale), graphics,
+                    guiCommand(
+                        entry.exec, token, entry.env, Settings.outputScale,
+                        zinkGpu = backend == GraphicsBackend.LIBHYBRIS_ZINK,
+                    ),
+                    graphics,
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "launch ${entry.id}: $e")
@@ -207,12 +212,22 @@ object EntryLauncher {
      * guest and append the flag when the real binary sits next to
      * `chrome_100_percent.pak`, or `/usr/lib/<name>/` holds one (distro
      * chromium wrappers). The entry's [vars] are exported first.
+     *
+     * With [zinkGpu] (the libhybris-zink backend) the same probe also
+     * switches Chromium-family apps onto the GPU path: preload libhybris's
+     * libvulkan (Electron's RPATH otherwise loads its bundled Khronos
+     * loader, which has no ICDs), use ANGLE on Mesa EGL, and enable touch
+     * events. X11 ozone is the only GPU-compositing path, so it is forced
+     * unless the entry already chose an ozone platform; the X11 wheel
+     * workaround comes with it. `--force-device-scale-factor` is left out:
+     * Xwayland's Xft.dpi already gives Chromium the GUI scale.
      */
     internal fun guiCommand(
         exec: String,
         activationToken: String? = null,
         vars: Map<String, String> = emptyMap(),
         deviceScaleFactor: Float = 1f,
+        zinkGpu: Boolean = false,
     ): String {
         val tail = "</dev/null 2>&1"
         val env = envPrefix(vars) + (activationToken?.let {
@@ -245,10 +260,33 @@ object EntryLauncher {
         } else {
             ""
         }
+        // libhybris-zink: Chromium-family apps get the GPU path. The flags
+        // are only set inside the pak probe branch, so other programs keep
+        // the current environment. An explicit ozone platform is respected:
+        // wayland entries keep Wayland (GPU raster, software compositing).
+        val hasOzone = Regex("--ozone-platform(?:-hint)?=", RegexOption.IGNORE_CASE)
+            .containsMatchIn(exec)
+        val zinkExport = if (zinkGpu) {
+            " export LD_PRELOAD=/usr/lib/hybris/libvulkan.so.1\${LD_PRELOAD:+:\$LD_PRELOAD};"
+        } else {
+            ""
+        }
+        val zinkFlags = if (zinkGpu) {
+            val platform = if (hasOzone) {
+                ""
+            } else {
+                val scroll = if (exec.contains("disable-high-precision-scrolling")) ""
+                else " --disable-high-precision-scrolling"
+                " --ozone-platform=x11$scroll"
+            }
+            " --use-gl=angle --use-angle=gl-egl --touch-events=enabled$platform"
+        } else {
+            ""
+        }
         val probe = "_tawc_ns=; if _p=$(command -v -- ${Sh.quote(argv0)}) && " +
             "_p=$(readlink -f -- \"\$_p\") && " +
             "{ [ -e \"\${_p%/*}/$pak\" ] || [ -e \"/usr/lib/\${_p##*/}/$pak\" ]; }; " +
-            "then _tawc_ns=\"--no-sandbox$forceDpr$legacyScroll\"; fi; "
+            "then$zinkExport _tawc_ns=\"--no-sandbox$forceDpr$legacyScroll$zinkFlags\"; fi; "
         return "$env$probe$exec \$_tawc_ns $tail"
     }
 
