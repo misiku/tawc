@@ -40,6 +40,9 @@ internal object MethodConverter {
     private const val TAWCROOT_LINK_TOKEN_PREFIX = "tawcroot:link:"
     private val TOKEN_RE = Regex("[0-9]+(-[0-9]+)?")
 
+    /** Runtime/pseudo trees excluded from link-store materialisation. */
+    private val RUNTIME_DIRS = setOf("run", "tmp", "var/tmp", "proc", "sys", "dev")
+
     /** Methods conversion understands. chroot is deliberately absent. */
     val METHODS = setOf(TawcrootMethod.KEY, ProotMethod.KEY)
 
@@ -139,7 +142,18 @@ internal object MethodConverter {
         log("[convert] materialising tawcroot link store for '$id'")
         var converted = 0
         var seen = 0
-        Files.walkFileTree(rootfs.toPath(), object : SimpleFileVisitor<Path>() {
+        val rootPath = rootfs.toPath()
+        Files.walkFileTree(rootPath, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                val rel = if (dir == rootPath) "" else rootPath.relativize(dir).toString()
+                // Runtime/pseudo filesystems are recreated on every boot
+                // and can contain mode-000 directories (systemd's
+                // dissect-root) or sockets that make a naive walk abort.
+                // They cannot hold a persistent tawcroot link object.
+                if (rel in RUNTIME_DIRS) return FileVisitResult.SKIP_SUBTREE
+                return FileVisitResult.CONTINUE
+            }
+
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
                 if (Thread.currentThread().isInterrupted) {
                     throw InterruptedIOException("conversion cancelled")
@@ -155,6 +169,14 @@ internal object MethodConverter {
                         }
                     }
                 }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+                // A transient/unreadable runtime entry must not abort a
+                // conversion; anything carrying a token is still caught
+                // by visitFile when it is readable.
+                log("[convert] skipping unreadable entry: $file (${exc.message})")
                 return FileVisitResult.CONTINUE
             }
         })

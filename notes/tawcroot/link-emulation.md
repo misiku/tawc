@@ -72,7 +72,11 @@ against `[0-9]+(-[0-9]+)?`, and replaces the name with what
 symlink; a regular file is copied atomically (temp + rename, mode
 preserved). A missing/invalid object aborts before the metadata flip,
 so the source method stays usable; already-materialised names are
-still valid, making a retry safe. After the flip the store is deleted
+still valid, making a retry safe. Runtime/pseudo trees (`run`, `tmp`,
+`var/tmp`, `proc`, `sys`, `dev`) are skipped entirely, and an
+unreadable entry is logged and skipped: systemd leaves mode-000 runtime
+directories such as `/run/systemd/dissect-root`, and a persistent link
+object cannot live there. After the flip the store is deleted
 (`RootfsCleaner.removeLinkStore`). The reverse direction needs no
 materialisation: proot's `--link2symlink` output is ordinary
 symlinks, which tawcroot treats as such.
