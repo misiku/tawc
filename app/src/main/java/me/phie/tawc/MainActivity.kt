@@ -44,7 +44,7 @@ import me.phie.tawc.install.InstallActivity
 import me.phie.tawc.install.Installation
 import me.phie.tawc.install.InstallationMethod
 import me.phie.tawc.install.InstallationStore
-import me.phie.tawc.install.TawcrootMethod
+import me.phie.tawc.install.PtyCapableMethod
 import me.phie.tawc.install.distro.DistroRegistry
 import me.phie.tawc.install.showRunCommandDialog
 import me.phie.tawc.remote.RemoteAccessActivity
@@ -333,10 +333,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** The install's method if it can host the terminal: READY and
-     *  tawcroot (chroot spawns via su, proot is dev-only). */
-    private fun terminalMethod(inst: Installation?): TawcrootMethod? {
-        if (inst == null || inst.state != Installation.State.READY || inst.method != TawcrootMethod.KEY) return null
-        return InstallationMethod.forKey(this, inst.method) as? TawcrootMethod
+     *  pty-capable (tawcroot/proot; chroot spawns via su). */
+    private fun terminalMethod(inst: Installation?): PtyCapableMethod? {
+        if (inst == null || inst.state != Installation.State.READY) return null
+        return InstallationMethod.forKey(this, inst.method) as? PtyCapableMethod
     }
 
     private fun onSelectionChanged() {
@@ -415,7 +415,7 @@ class MainActivity : AppCompatActivity() {
         if (inst.state == Installation.State.READY) {
             menu.item(ORDER_DISTRO, R.string.action_run_command) { showRunCommandDialog(inst) }
         }
-        // Same gate as the terminal: the agent spawns through tawcroot.
+        // Same gate as the terminal: the remote agent spawns through the pty envelope.
         if (terminalMethod(inst) != null) {
             menu.item(ORDER_DISTRO, R.string.action_remote_access) {
                 startActivity(

@@ -49,6 +49,7 @@ internal object InstallActions {
         ActionRegistry.register("uninstall", UninstallAction)
         ActionRegistry.register("export", ExportAction)
         ActionRegistry.register("import", ImportAction)
+        ActionRegistry.register("convert", ConvertAction)
     }
 
     private object InstallAction : BrokerAction {
@@ -146,6 +147,20 @@ internal object InstallActions {
             tryOpenLogScreen(ctx.appContext, opId)
             ctx.out("[action] import id=$id label=${label ?: "(from archive)"}")
             InstallationService.startImport(ctx.appContext, id, label, null, JobStreams.put(ctx.stdin!!))
+            return mirrorOperation(opId, ctx)
+        }
+    }
+
+    /** `convert --arg id=<id> --arg method=tawcroot|proot`. */
+    private object ConvertAction : BrokerAction {
+        override fun run(args: Map<String, String>, ctx: ActionContext): Int {
+            val id = args["id"] ?: return ctx.fail("convert: --arg id=<id> is required")
+            val method = args["method"] ?: return ctx.fail("convert: --arg method=<key> is required")
+            if (!Installation.isValidId(id)) return ctx.fail("convert: invalid id '$id'")
+            val opId = "convert:$id"
+            tryOpenLogScreen(ctx.appContext, opId)
+            ctx.out("[action] convert id=$id method=$method")
+            InstallationService.startConvert(ctx.appContext, id, method)
             return mirrorOperation(opId, ctx)
         }
     }

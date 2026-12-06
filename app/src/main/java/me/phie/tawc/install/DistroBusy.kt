@@ -15,23 +15,23 @@ import java.util.concurrent.ConcurrentHashMap
  * Export is tawcroot-only, so no other method needs the check.
  */
 object DistroBusy {
-    private val busy = ConcurrentHashMap.newKeySet<String>()
+    private val busy = ConcurrentHashMap<String, String>()
     private val bypass = ThreadLocal<Boolean>()
 
-    /** Mark [id] busy. False if it already was. */
-    fun mark(id: String): Boolean = busy.add(id)
+    /** Mark [id] busy with a human-readable [reason]. False if it already was. */
+    fun mark(id: String, reason: String = "busy"): Boolean = busy.putIfAbsent(id, reason) == null
 
     fun clear(id: String) {
         busy.remove(id)
     }
 
-    fun isBusy(id: String): Boolean = id in busy
+    fun isBusy(id: String): Boolean = busy.containsKey(id)
 
     /** Throw if [id] is busy, unless this thread is inside [bypassing]. */
     fun check(id: String) {
-        if (id in busy && bypass.get() != true) {
-            throw IOException("distro '$id' is being exported; try again when the export finishes")
-        }
+        if (bypass.get() == true) return
+        val reason = busy[id] ?: return
+        throw IOException("distro '$id' is $reason; try again when it finishes")
     }
 
     /** Run [block] with the busy check disabled on this thread — the

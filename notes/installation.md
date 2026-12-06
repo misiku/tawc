@@ -20,23 +20,21 @@ script.
 ## Install methods
 
 Three [InstallationMethod] implementations exist. **tawcroot is the
-default and only officially supported method.** chroot and proot are
-**not officially supported** — they're debug-build-only, kept around
-purely for the dev loop, and never exposed to release users.
+default; tawcroot and proot are the supported methods in every release
+channel.** chroot is debug-only (it requires root).
 
 | key       | builds it ships in     | notes |
 |-----------|------------------------|-------|
-| tawcroot  | debug + release (default) | Custom systrap-based syscall emulator (`tawcroot/`). Rootless. The default for new installs and the only one users see in release builds. |
-| proot     | debug only — **not officially supported** | Termux fork of proot, ptrace-based fake chroot. Rootless. Kept for performance comparisons + as a fallback during tawcroot bring-up. See [notes/proot.md](proot.md). |
-| chroot    | debug only — **not officially supported** | Real `chroot(2)` via Magisk `su`. Fastest path with no syscall translation, but only works on rooted devices. See [notes/chroot.md](chroot.md). |
+| tawcroot  | debug + release (default) | Custom systrap-based syscall emulator (`tawcroot/`). Rootless. Default for new installs. No SysV IPC, so package builds need proot. |
+| proot     | debug + release | Termux fork of proot, ptrace-based fake chroot. Rootless. Equal compatibility option: SysV IPC, makepkg/AUR, apt/dpkg builds. Slower. See [notes/proot.md](proot.md). |
+| chroot    | debug only | Real `chroot(2)` via Magisk `su`. Fastest path with no syscall translation, but only works on rooted devices. See [notes/chroot.md](chroot.md). |
 
 ### Build-time selection
 
 `app/build.gradle.kts` flips the `BuildConfig.METHOD_*_ENABLED` booleans
 per build type. Defaults: debug ships all three for dev-loop coverage,
-release ships only tawcroot. Override either side with
-`-PtawcMethods=tawcroot[,proot[,chroot]]` (e.g. for testing the proot
-path against a release-shaped APK). tawcroot must always be enabled.
+release ships tawcroot + proot. Override either side with
+`-PtawcMethods=tawcroot[,proot[,chroot]]`. tawcroot must always be enabled.
 
 The `EnabledMethods` helper exposes those booleans to the runtime:
 `InstallationMethod.forKey` returns null for any method the build
@@ -49,6 +47,29 @@ them, but the install form splits them into the two supported ones
 and an "Other distros" expander (`Distro.supported`, see
 [distro-options.md](distro-options.md) → *Which distros are
 supported*).
+
+### Method conversion (tawcroot ↔ proot)
+
+A READY tawcroot or proot slot can switch methods once from Distro
+info → **Change method** (`MethodConverter`, service action
+`convert:<id>`). The rootfs and user data stay; only the recorded
+method and the app-owned file set change.
+
+The order makes the flip crash-safe: quiesce (kill guests, settle the
+tawcroot link store), tawcroot→proot only: materialise every
+`tawcroot:link:<token>` name as a real file/symlink, apply the target
+method's [TawcInstaller] manifest **additively**, then atomically write
+`method` + `tawcStamp` + `tawcInstalls` in one metadata update. Before
+that write the source method is still fully usable; after it the
+target is complete. Cleanup (manifest difference, deleting the link
+store for proot) is best-effort and idempotent.
+
+Rejected: non-READY slots, chroot, same method, a target this build
+doesn't ship or can't run, proot as target with external binds (proot
+has no bind primitive) or with the debug `packages` bootstrap flavor.
+Export stays tawcroot-only; convert to tawcroot first if needed.
+Conversion does not change [Installation.State] — a failure or cancel
+leaves the slot READY on its original method.
 
 ## On-disk layout
 
@@ -1711,24 +1732,14 @@ doing. Don't re-file these as issues.
   stage `/dev/net/`, no target workload uses tun, and systemd never
   runs as init (tmpfiles only fires via the pacman ALPM hook).
   Cosmetic.
-- **`Failed to check for chroot() environment: Function not
-  implemented` → `Skipped: Current root is not booted.`** in
-  `systemd-hook` post-transaction hooks (`systemctl daemon-reload`,
-  `udevadm`, `sysctl --system`, …). The hook skips for the wrong
-  reason (ENOSYS instead of a clean chroot detection), but the
-  outcome is identical: systemd isn't PID 1 here, so the hook would
-  no-op anyway. Root cause never pinned down. What's been ruled out:
-  tawcroot *does* handle `statx` (`tawcroot/src/syscalls_stat.c`
-  `handle_statx`, registered in the dispatch table), and the
-  `/proc/1/sched` read plus `stat` compare in systemd's
-  `running_in_chroot_or_offline()` go through handled paths that
-  would fail with EACCES/ENOENT, not ENOSYS. Leading suspect: a
-  newer-systemd syscall the 5.4 kernel lacks (e.g. `statmount(2)`/
-  `listmount(2)`, kernel 6.8+, RET_ALLOWed by tawcroot → kernel
-  ENOSYS) — i.e. a kernel-version/ABI mismatch, not a missing
-  tawcroot handler, so there's nothing for us to do. If it ever
-  needs confirming: `strace -f -e trace=!read,write` the
-  systemd-hook invocation and find the syscall returning -38.
+- **`Failed to check for chroot() environment: ...`** used to appear
+  in every `systemd-hook` post-transaction hook. systemd ≥256 decides
+  with `inode_same("/proc/1/root", "/")`; SELinux denies
+  `/proc/1/root` to the app uid, so the probe failed and the hook
+  bailed out with the wrong reason. [RootfsEnv] now sets
+  `SYSTEMD_IN_CHROOT=1` (we are always in a chroot-like root), so the
+  hooks take their supported path and print `Skipped: Running in
+  chroot.` Older systemd ignores the variable.
 
 ## Refactor history
 

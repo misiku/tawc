@@ -103,7 +103,14 @@ class DistroInfoView(private val activity: AppCompatActivity) {
             ),
             rowLp(pad),
         )
-        content.addView(infoRow(getString(R.string.distro_info_row_method), installation.method), rowLp(pad))
+        content.addView(
+            infoRow(
+                getString(R.string.distro_info_row_method),
+                InstallationMethod.forKey(activity, installation.method)?.displayName
+                    ?: installation.method,
+            ),
+            rowLp(pad),
+        )
         content.addView(
             infoRow(getString(R.string.distro_info_row_bootstrap), installation.bootstrapFlavor),
             rowLp(pad),
@@ -183,10 +190,63 @@ class DistroInfoView(private val activity: AppCompatActivity) {
                 verticalLp(MATCH_PARENT, WRAP_CONTENT, bottomMargin = pad / 2),
             )
         }
+        if (installation.state == Installation.State.READY) {
+            convertTarget(installation.method)?.let { target ->
+                content.addView(
+                    activity.tonalButton(getString(R.string.action_change_method)) {
+                        confirmConvert(installation, target)
+                    },
+                    verticalLp(MATCH_PARENT, WRAP_CONTENT, bottomMargin = pad / 2),
+                )
+            }
+        }
         content.addView(
             activity.destructiveButton(getString(R.string.action_delete)) { confirmUninstall(installation) },
             verticalLp(MATCH_PARENT, WRAP_CONTENT),
         )
+    }
+
+    /** The method a READY slot can switch to, or null when the build /
+     *  device can't run it. */
+    private fun convertTarget(source: String): String? {
+        val target = when (source) {
+            TawcrootMethod.KEY -> ProotMethod.KEY
+            ProotMethod.KEY -> TawcrootMethod.KEY
+            else -> return null
+        }
+        if (!EnabledMethods.isEnabled(target)) return null
+        if (InstallationMethod.forKey(activity, target)?.isAvailable(activity) != true) return null
+        return target
+    }
+
+    private fun confirmConvert(installation: Installation, targetKey: String) {
+        when (val verdict = MethodConverter.plan(activity, installation, targetKey)) {
+            is MethodConverter.Verdict.Rejected -> {
+                MaterialAlertDialogBuilder(activity)
+                    .setMessage(verdict.reason)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show()
+                return
+            }
+            is MethodConverter.Verdict.Allowed -> Unit
+        }
+        val targetName = InstallationMethod.forKey(activity, targetKey)?.displayName ?: targetKey
+        val message = getString(
+            if (targetKey == ProotMethod.KEY) {
+                R.string.convert_dialog_message_to_proot
+            } else {
+                R.string.convert_dialog_message_to_tawcroot
+            },
+        )
+        MaterialAlertDialogBuilder(activity)
+            .setTitle(getString(R.string.convert_dialog_title, renderDistroLabel(installation), targetName))
+            .setMessage(message)
+            .setNegativeButton(getString(R.string.action_cancel), null)
+            .setPositiveButton(getString(R.string.convert_dialog_continue)) { _, _ ->
+                InstallationService.startConvert(activity, installation.id, targetKey)
+                activity.startActivity(LogScreenActivity.intentFor(activity, "convert:${installation.id}"))
+            }
+            .show()
     }
 
     /** Export confirm with the optional delete-after (turns the action

@@ -62,6 +62,21 @@ back to raw EPERM), zero corruption. v1 fallback symlinks from the
 pre-store emulation (guest-absolute path targets) don't match the token
 form and keep behaving as plain symlinks; no migration.
 
+### Converting away from tawcroot
+
+`tawcroot:link:<token>` is opaque to other methods. The one-time
+tawcroot→proot conversion (`MethodConverter.materializeLinkStore`)
+walks the rootfs without following symlinks, validates each token
+against `[0-9]+(-[0-9]+)?`, and replaces the name with what
+`tawcroot/link/<token>` holds: a symlink target is recreated as that
+symlink; a regular file is copied atomically (temp + rename, mode
+preserved). A missing/invalid object aborts before the metadata flip,
+so the source method stays usable; already-materialised names are
+still valid, making a retry safe. After the flip the store is deleted
+(`RootfsCleaner.removeLinkStore`). The reverse direction needs no
+materialisation: proot's `--link2symlink` output is ordinary
+symlinks, which tawcroot treats as such.
+
 ## Concurrency + crash safety (summary)
 
 - One whole-file `fcntl(F_SETLKW)` lock (kernel-released on SIGKILL;

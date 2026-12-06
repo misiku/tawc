@@ -110,14 +110,14 @@
     <string name="dir_picker_unreadable">(directory not readable)</string>
     <string name="dir_picker_empty">(no subdirectories)</string>
     <string name="install_method_label">Install method</string>
-    <string name="install_method_tawcroot_recommended">tawcroot (recommended)</string>
+    <string name="install_method_tawcroot_recommended">tawcroot (default)</string>
     <string name="install_method_proot">proot</string>
     <string name="install_method_chroot_requires_root">chroot (requires root)</string>
     <string name="install_root_unavailable">root (su) not available &#8212; pick proot or tawcroot, or grant Magisk root.</string>
-    <string name="install_method_info_tawcroot_title">tawcroot (recommended)</string>
-    <string name="install_method_info_tawcroot_body">Custom systrap-based syscall emulator written for TAWC. Like proot it needs no root, but uses a more efficient ptrace alternative and is built specifically to handle the Wayland / GPU paths the compositor needs. Default for new installs and the only officially supported method.</string>
-    <string name="install_method_info_proot_title">proot (dev only)</string>
-    <string name="install_method_info_proot_body">Userspace chroot via the Termux fork of proot. Rootless and broadly compatible &#8212; pacman, package builds and most desktop apps work. Slower than tawcroot because every syscall is intercepted via ptrace. Available in debug builds for comparison; not shipped to release users.</string>
+    <string name="install_method_info_tawcroot_title">tawcroot (default)</string>
+    <string name="install_method_info_tawcroot_body">Custom systrap-based syscall emulator written for TAWC. Like proot it needs no root, but uses a more efficient ptrace alternative and is built specifically to handle the Wayland / GPU paths the compositor needs. Default for new installs. It has no SysV IPC, so use proot for makepkg, AUR helpers and other builds that need shared memory or message queues.</string>
+    <string name="install_method_info_proot_title">proot (rootless)</string>
+    <string name="install_method_info_proot_body">Userspace chroot via the Termux fork of proot. Rootless and broadly compatible &#8212; pacman, makepkg/AUR, apt/dpkg builds and most desktop apps work. Supports SysV IPC. Slower than tawcroot because every syscall is intercepted via ptrace.</string>
     <string name="install_method_info_chroot_title">chroot (requires root, dev only)</string>
     <string name="install_method_info_chroot_body">Real Linux chroot via su. Fastest path with no syscall translation overhead, but only works on rooted devices (Magisk / Phh-style su). The chroot mounts /apex, /vendor and /system from Android so libhybris GPU drivers can resolve their dependencies. Available in debug builds; not shipped to release users.</string>
 
@@ -310,6 +310,27 @@
     <string name="import_cancel_keep">Keep importing</string>
 
     <string name="action_export">Export</string>
+    <string name="action_change_method">Change method</string>
+    <string name="convert_dialog_title">Switch %1$s to %2$s?</string>
+    <string name="convert_dialog_message_to_proot">proot supports SysV IPC, so package builds such as makepkg, AUR helpers and dpkg-buildpackage work. It is slower than tawcroot because every syscall is intercepted via ptrace. External file access (binds) is not supported. Programs running in this distro will be closed.</string>
+    <string name="convert_dialog_message_to_tawcroot">tawcroot is faster, but it has no SysV IPC, so makepkg and AUR helpers will not work. External file access set up for tawcroot is restored. Programs running in this distro will be closed.</string>
+    <string name="convert_dialog_continue">Switch</string>
+    <string name="convert_reject_state">Only READY installations can be converted (currently %1$s).</string>
+    <string name="convert_reject_method">Cannot convert %1$s to %2$s.</string>
+    <string name="convert_reject_same">This distro already uses %1$s.</string>
+    <string name="convert_reject_disabled">%1$s is not enabled in this build.</string>
+    <string name="convert_reject_unavailable">%1$s is not available on this device.</string>
+    <string name="convert_reject_external_binds">proot does not support external file access (binds). Remove them in Manage binds first.</string>
+    <string name="convert_reject_packages">The packages bootstrap flavor cannot be converted to proot.</string>
+    <string name="convert_reject_missing_target">No target method was given.</string>
+    <string name="convert_reject_missing">Installation not found.</string>
+    <string name="operation_title_convert">Switch method of %1$s</string>
+    <string name="operation_what_convert">switch the method of &#8217;%1$s&#8217;</string>
+    <string name="operation_status_convert_cancelled">Conversion cancelled; the previous method is still active.</string>
+    <string name="operation_status_convert_timed_out">Conversion stopped: Android&#8217;s time limit for background work was reached.</string>
+    <string name="operation_status_convert_failed">Conversion failed: %1$s</string>
+    <string name="convert_progress_stopping">Stopping programs&#8230;</string>
+    <string name="convert_progress_done">Switched to %1$s</string>
     <string name="action_import">Import</string>
     <string name="action_import_tarball">Import from tarball</string>
     <string name="export_dialog_title">Export %1$s?</string>

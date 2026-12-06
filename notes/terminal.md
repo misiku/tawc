@@ -66,9 +66,10 @@ Works on current Android; termux and UserLAnd ship the same code.
 
 ## Spawn path
 
-`TawcrootMethod.ptyShellExec` builds the same tawcroot envelope as
-`startInside` (binds, `env -i` rootfs env, `<shell> -l`) minus the
-`setsid` prefix — the termux JNI setsid()s the child itself, which
+`TawcrootMethod.ptyShellExec` (and proot's equivalent) builds the
+same envelope as `startInside` (binds, `env -i` rootfs env,
+`<shell> -l`) minus the `setsid` prefix — the termux JNI setsid()s the
+child itself, which
 keeps the rootfs-session invariant (rootfs-sessions.md) and makes the
 shell the session leader of the pty, so job control/readline/curses
 work (unlike the pipe-fed `RunCommandOp`/exec-broker paths). `TERM`/
@@ -108,10 +109,12 @@ same way, so the fix is outside the terminal: `scripts/rootfs-run.sh
 distro (`chsh` itself PAM-prompts once root's current shell isn't in
 `/etc/shells`, so it can't undo a `chsh` to a bogus path).
 
-tawcroot-only: chroot spawns via `su` (no pty fd to hand over) and
-proot is dev-only, so terminals (FAB, `+`, the TAWC Term and Update
-packages entries) are gated on `Installation.method == tawcroot` +
-state READY; other installs get just the apps tab.
+Terminals (FAB, `+`, the TAWC Term and Update packages entries) are
+gated on READY plus the method implementing `PtyCapableMethod`:
+tawcroot and proot do; chroot doesn't (it spawns via `su`, with no pty
+fd to hand over), so chroot installs get just the apps tab. proot's
+`ptyShellExec` uses the same `/system/bin/sh -c 'exec …'` envelope;
+proot's own `setsid(2)` makes the pty child the session leader.
 
 ## Command sessions (launcher `Terminal=true` entries)
 

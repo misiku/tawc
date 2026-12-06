@@ -1,6 +1,6 @@
 #!/bin/bash
 # Fetch every pinned third-party source the release configuration builds
-# (scripts/build-release-apk.sh defaults: tawcMethods=tawcroot,
+# (scripts/build-release-apk.sh defaults: tawcMethods=tawcroot,proot,
 # tawcGraphics=libhybris,cpu), without building anything.
 #
 #   scripts/fetch-release-deps.sh [--offline]
@@ -13,7 +13,7 @@
 # refuses to clone or download anything: a dep missing from the list
 # below fails the build instead of slipping past the scan.
 #
-# The list is by consumer. Dev-only deps (proot, debootstrap, cleat, mesa,
+# The list is by consumer. Debug-only deps (debootstrap, cleat, mesa,
 # gfxstream) are not part of a release build.
 set -euo pipefail
 
@@ -34,7 +34,10 @@ scripts/ensure-deps.sh \
     libhybris android-headers `# scripts/build-libhybris.sh` \
     libxkbcommon      `# scripts/build-libxkbcommon.sh` \
     smithay rutabaga_gfx `# compositor/Cargo.toml path deps (app/build.gradle.kts)` \
-    openssh-portable  `# remote/sftp-server/build.sh`
+    openssh-portable  `# remote/sftp-server/build.sh` \
+    proot             `# scripts/build-proot.sh (jniLibs/libproot-*.so)`
+# proot's talloc tarball and its local patch stack, without the NDK.
+scripts/build-proot.sh --fetch-only
 # Xwayland and its 22 deps, plus the libmd tarball.
 scripts/build-xwayland.sh --fetch-only
 

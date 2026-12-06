@@ -1,0 +1,19 @@
+diff --git a/src/cli/cli.c b/src/cli/cli.c
+index bbc6400..ead41cb 100644
+--- a/src/cli/cli.c
++++ b/src/cli/cli.c
+@@ -461,6 +461,14 @@ int main(int argc, char *const argv[])
+ 		sysvipc_shm_helper_main();
+ 	}
+ 
++	/* TAWC: become a session leader before forking tracees so the pid
++	 * ProcessBuilder sees is also the session id.  EPERM means we are
++	 * already a session leader (the in-app terminal's pty JNI calls
++	 * setsid(2) before exec'ing us); toybox's setsid cannot be used
++	 * because 0.8.3-0.8.5 setpgid(0,0) first and then fork. */
++	if (setsid() < 0 && errno != EPERM)
++		perror("proot: setsid");
++
+ 	/* Pre-create the first tracee (pid == 0).  */
+ 	tracee = get_tracee(NULL, 0, true);
+ 	if (tracee == NULL)

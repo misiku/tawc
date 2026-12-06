@@ -4,16 +4,18 @@ plugins {
 }
 
 // Per-build enabled install methods. Defaults: debug ships all three
-// (tawcroot/proot/chroot for dev-loop coverage), release ships only
-// tawcroot (the default and only officially supported method —
-// chroot/proot are dev-only). Override either side with
+// (tawcroot/proot/chroot for dev-loop coverage); release ships
+// tawcroot + proot. tawcroot is the default for new installs; proot is
+// the equal compatibility option (SysV IPC, makepkg/AUR, apt/dpkg
+// builds) and ships in every channel. chroot stays debug-only because
+// it needs root. Override either side with
 // `-PtawcMethods=tawcroot[,proot[,chroot]]`. tawcroot must always be
 // enabled — it's the default for new installs and the fallback for
 // uninstalls of legacy slots that recorded a now-disabled method.
 val explicitTawcMethods: Set<String>? = (project.findProperty("tawcMethods") as String?)
     ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
 val debugMethods: Set<String> = explicitTawcMethods ?: setOf("tawcroot", "proot", "chroot")
-val releaseMethods: Set<String> = explicitTawcMethods ?: setOf("tawcroot")
+val releaseMethods: Set<String> = explicitTawcMethods ?: setOf("tawcroot", "proot")
 val knownMethods = setOf("tawcroot", "proot", "chroot")
 run {
     val unknown = (debugMethods + releaseMethods) - knownMethods

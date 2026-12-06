@@ -35,6 +35,12 @@ class RootfsCleanerTripwireTest {
         // TAWC files inside a live rootfs, driven by the recorded
         // tawcInstalls list — not slot deletion.
         "install/TawcInstaller.kt" to "tawc-file uninstall inside rootfs",
+        // Read-only walk that materialises tawcroot link tokens during
+        // a method conversion; does not delete the slot.
+        "install/MethodConverter.kt" to "read-only link-store materialisation",
+        // Rebuilds the fake /proc + /sys files under <filesDir>, never
+        // a distro slot.
+        "install/ProotSysdata.kt" to "fake proc/sysdata refresh",
         // Age sweep inside a live rootfs's /tmp — never slot deletion.
         // Manual recursion (pre-order mtimes + post-order deletes), so
         // the pattern can't see it; listed for the inventory.

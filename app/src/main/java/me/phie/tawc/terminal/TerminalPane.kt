@@ -30,7 +30,7 @@ import me.phie.tawc.GraphicsBackend
 import me.phie.tawc.Settings
 import me.phie.tawc.compositor.CompositorService
 import me.phie.tawc.install.InstallationStore
-import me.phie.tawc.install.TawcrootMethod
+import me.phie.tawc.install.PtyCapableMethod
 import java.io.File
 import java.io.IOException
 import java.lang.ref.WeakReference
@@ -40,7 +40,7 @@ import java.lang.ref.WeakReference
  * installed rootfs, built on termux's vendored
  * terminal-emulator/terminal-view modules (Apache-2.0; see
  * settings.gradle.kts). The termux JNI forks the pty pair and execs
- * tawcroot as the pty child ([TawcrootMethod.ptyShellExec]), so the
+ * the method's pty child ([PtyCapableMethod.ptyShellExec]), so the
  * in-rootfs shell gets a real controlling tty — readline, job control
  * and curses apps work, unlike the pipe-fed RunCommandOp path. No
  * compositor involvement: the Wayland env vars are set but nothing
@@ -53,12 +53,13 @@ import java.lang.ref.WeakReference
  * belong to [DistroHome]; this class spawns sessions, is their client
  * while attached, and reports exits and title changes to [host].
  *
- * tawcroot-only: chroot spawns via su and proot is dev-only.
+ * tawcroot and proot implement [PtyCapableMethod]; chroot spawns via
+ * su and has no pty fd to hand over.
  */
 internal class TerminalPane(
     private val activity: AppCompatActivity,
     private val distroId: String,
-    private val method: TawcrootMethod,
+    private val method: PtyCapableMethod,
     private val host: Host,
 ) : TerminalViewClient, TerminalSessionClient {
 

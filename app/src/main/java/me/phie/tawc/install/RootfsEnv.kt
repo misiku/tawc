@@ -68,6 +68,14 @@ internal object RootfsEnv {
         // spawns wouldn't, and GUI terminals launched from the
         // desktop read it to pick which shell to open.
         put("SHELL", shell)
+        // systemd >= 256 detects a chroot by comparing /proc/1/root
+        // with /.  SELinux denies /proc/1/root to the app uid, and
+        // systemd then gives up with "Failed to check for chroot()
+        // environment: Function not implemented" in every ALPM hook
+        // (pacman prints it as an error).  We always run in a chroot-
+        // like root, so state that directly instead of letting the
+        // probe fail.  Older systemd ignores the variable.
+        put("SYSTEMD_IN_CHROOT", "1")
         put("TMPDIR", "/tmp")
         // Wayland socket is exposed inside the rootfs at /usr/share/tawc/
         // via the per-method bind of the host's <appData>/share/ dir

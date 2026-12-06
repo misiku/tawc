@@ -106,7 +106,7 @@ import java.io.OutputStream
  */
 class InstallationService : Service() {
 
-    enum class JobKind { INSTALL, UNINSTALL, EXPORT, IMPORT }
+    enum class JobKind { INSTALL, UNINSTALL, EXPORT, IMPORT, CONVERT }
 
     /**
      * Where an export writes / an import reads: a SAF document (the
@@ -207,6 +207,7 @@ class InstallationService : Service() {
             ACTION_UNINSTALL -> "uninstall:$rawId"
             ACTION_EXPORT -> "export:$rawId"
             ACTION_IMPORT -> "import:$rawId"
+            ACTION_CONVERT -> "convert:$rawId"
             else -> "tawc:installation"
         }
         val anchorTitle = when (intent?.action) {
@@ -214,6 +215,7 @@ class InstallationService : Service() {
             ACTION_UNINSTALL -> getString(R.string.operation_title_uninstall, rawId)
             ACTION_EXPORT -> getString(R.string.operation_title_export, rawId)
             ACTION_IMPORT -> getString(R.string.operation_title_import, rawId)
+            ACTION_CONVERT -> getString(R.string.operation_title_convert, rawId)
             else -> getString(R.string.app_name)
         }
         val (notifId, notif) = OperationsNotificationCenter.placeholderForegroundFor(
@@ -237,6 +239,7 @@ class InstallationService : Service() {
                 rawId, archiveIo(intent), intent.getBooleanExtra(EXTRA_DELETE_AFTER, false),
             )
             ACTION_IMPORT -> startImport(rawId, intent.getStringExtra(EXTRA_LABEL), archiveIo(intent))
+            ACTION_CONVERT -> startConvert(rawId, intent.getStringExtra(EXTRA_TARGET_METHOD))
             else -> {
                 Log.w(TAG, "InstallationService started without a known action")
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -593,6 +596,100 @@ class InstallationService : Service() {
      * deletes a partial document. With [deleteAfter], a successful
      * export chains into the normal uninstall.
      */
+    /**
+     * One-time method switch for a READY slot. Unlike install/uninstall
+     * this never changes [Installation.State]: a failure or cancel
+     * leaves the slot READY on its original method.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun startConvert(id: String, targetKey: String?) {
+        val store = InstallationStore(applicationContext)
+        val reason = when {
+            targetKey == null -> getString(R.string.convert_reject_missing_target)
+            !Installation.isValidId(id) -> getString(R.string.install_reject_invalid_id)
+            currentJob?.job?.isActive == true -> getString(R.string.install_reject_job_running)
+            else -> {
+                val inst = store.load(id)
+                when {
+                    inst == null -> getString(R.string.convert_reject_missing)
+                    else -> (MethodConverter.plan(applicationContext, inst, targetKey)
+                        as? MethodConverter.Verdict.Rejected)?.reason
+                }
+            }
+        }
+        if (reason != null) {
+            rejectAsTransientOp(
+                "convert:$id",
+                getString(R.string.operation_title_convert, id),
+                getString(R.string.operation_what_convert, id),
+                reason,
+            )
+            return
+        }
+        requireNotNull(targetKey)
+
+        _log.resetReplayCache()
+        lastLoggedStage = null
+        val op = MutableOperation(
+            id = "convert:$id",
+            title = getString(R.string.operation_title_convert, id),
+            log = _log,
+            // Pre-flip cancellation is safe (source method untouched).
+            cancelConfirmation = null,
+            cancelHandler = { cancelConvert(id) },
+        )
+        OperationsRegistry.register(op)
+        val (notifId, notif) = OperationsNotificationCenter.fgsAnchorFor(op.id)
+        startDataSyncForeground(notifId, notif)
+        val job = scope.launch {
+            try {
+                runInterruptible(Dispatchers.IO) {
+                    publishProgress(InstallProgress(
+                        InstallStage.CONVERTING,
+                        getString(R.string.convert_progress_stopping),
+                    ))
+                    val n = MethodConverter.convert(applicationContext, store, id, targetKey, ::appendLog)
+                    appendLog("[convert] '$id' is now $targetKey ($n app-owned entries)")
+                }
+                publishProgress(InstallProgress(
+                    InstallStage.DONE,
+                    getString(R.string.convert_progress_done, targetKey),
+                ))
+            } catch (t: Throwable) {
+                handleConvertThrow(id, t)
+            } finally {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                clearCurrentJob(id)
+            }
+        }
+        currentJob = JobState(job, id, JobKind.CONVERT, op)
+    }
+
+    /** Cancel the in-flight conversion of [id]. Pre-flip, the source
+     *  method is untouched; post-flip only cleanup is skipped. */
+    fun cancelConvert(id: String) {
+        val state = currentJob
+        if (state == null || !state.job.isActive || state.id != id || state.kind != JobKind.CONVERT) {
+            appendLog("[cancel] no conversion for '$id' to cancel")
+            return
+        }
+        appendLog("[cancel] cancelling conversion of '$id'")
+        userCancelledId = id
+        state.job.cancel(CancellationException("cancelled by user"))
+    }
+
+    private fun handleConvertThrow(id: String, t: Throwable) {
+        val msg = when {
+            userCancelledId == id -> getString(R.string.operation_status_convert_cancelled)
+            timedOutId == id -> getString(R.string.operation_status_convert_timed_out)
+            else -> getString(R.string.operation_status_convert_failed, firstLine(t.message))
+        }
+        if (userCancelledId == id) Log.w(TAG, "conversion cancelled")
+        else Log.e(TAG, "conversion failed", t)
+        appendLog("FAILED: ${t.message}")
+        publishProgress(InstallProgress(InstallStage.FAILED, msg, errorMessage = t.message))
+    }
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private fun startExport(id: String, io: ArchiveIo?, deleteAfter: Boolean) {
         val reason = when {
@@ -838,6 +935,7 @@ class InstallationService : Service() {
             JobKind.INSTALL, JobKind.IMPORT -> { cancelInstallAndUninstall(id); state.kind }
             JobKind.UNINSTALL -> { cancelUninstall(id); JobKind.UNINSTALL }
             JobKind.EXPORT -> { cancelExport(id); JobKind.EXPORT }
+            JobKind.CONVERT -> { cancelConvert(id); JobKind.CONVERT }
         }
     }
 
@@ -1206,6 +1304,7 @@ class InstallationService : Service() {
         const val ACTION_UNINSTALL = "me.phie.tawc.install.SERVICE_UNINSTALL"
         const val ACTION_EXPORT = "me.phie.tawc.install.SERVICE_EXPORT"
         const val ACTION_IMPORT = "me.phie.tawc.install.SERVICE_IMPORT"
+        const val ACTION_CONVERT = "me.phie.tawc.install.SERVICE_CONVERT"
         const val EXTRA_ID = "id"
         const val EXTRA_METHOD = "method"
         const val EXTRA_DISTRO = "distro"
@@ -1219,6 +1318,8 @@ class InstallationService : Service() {
          *  distro's supported flavor. Non-supported flavors are
          *  debug-only, enforced in [startInstall]. */
         const val EXTRA_BOOTSTRAP = "bootstrap"
+        /** Method key a conversion should switch to. */
+        const val EXTRA_TARGET_METHOD = "targetMethod"
         /** [JobStreams] token; export/import without a SAF document. */
         const val EXTRA_STREAM = "stream"
         const val EXTRA_DELETE_AFTER = "deleteAfter"
@@ -1273,6 +1374,15 @@ class InstallationService : Service() {
         private fun archiveExtras(i: Intent, uri: Uri?, streamToken: String?, grant: Int) {
             if (uri != null) i.setData(uri).addFlags(grant)
             if (streamToken != null) i.putExtra(EXTRA_STREAM, streamToken)
+        }
+
+        /** One-time switch of [id] to [targetMethod] (tawcroot/proot). */
+        fun startConvert(context: Context, id: String, targetMethod: String) {
+            val i = Intent(context, InstallationService::class.java)
+                .setAction(ACTION_CONVERT)
+                .putExtra(EXTRA_ID, id)
+                .putExtra(EXTRA_TARGET_METHOD, targetMethod)
+            context.startForegroundService(i)
         }
 
         fun startUninstall(context: Context, id: String) {

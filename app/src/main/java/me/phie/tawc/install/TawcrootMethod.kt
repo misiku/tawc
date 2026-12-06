@@ -41,7 +41,7 @@ import java.io.IOException
  *
  * See `notes/tawcroot/README.md` for the design.
  */
-class TawcrootMethod(context: Context) : InstallationMethod {
+class TawcrootMethod(context: Context) : InstallationMethod, PtyCapableMethod {
     /** Retained for the spawn-time [assetBinds] guard — the extract
      *  helpers need a Context and run per spawn, not per construction. */
     private val appContext = context.applicationContext
@@ -165,25 +165,6 @@ class TawcrootMethod(context: Context) : InstallationMethod {
     /**
      * Spawn parameters for an interactive in-rootfs login shell on a
      * caller-owned pty — the in-app terminal
-     * ([me.phie.tawc.terminal.TerminalPane]), whose termux
-     * terminal-emulator JNI forks the pty pair and execs [argv]
-     * directly. Same envelope as [startInside] minus `-s`
-     * (setsid): the pty spawn setsid()s the child itself, which both
-     * upholds the rootfs-session invariant (notes/rootfs-sessions.md)
-     * and makes the shell the session leader of the new pty so job
-     * control works. TERM/COLORTERM ride after [RootfsEnv]'s map
-     * because the pipe-stdio paths share that map and aren't ttys.
-     *
-     * [hostEnv] / [cwd] carry the same TMPDIR and cwd [startInside]
-     * sets on the host-side tawcroot process (see [prepareSpawn]) —
-     * though unlike [startInside]'s cleared ProcessBuilder env, the
-     * termux JNI putenv()s entries over the inherited app environment.
-     * Harmless: tawcroot reads no env vars and the guest env is fully
-     * reset by `env -i`.
-     */
-    data class PtyExec(val argv: List<String>, val hostEnv: List<String>, val cwd: String)
-
-    /**
      * [command] == null runs an interactive login shell (`-l`); else the
      * shell runs `-lc <command>` — still a login shell so profile env
      * fires, matching [startInside].
@@ -195,11 +176,11 @@ class TawcrootMethod(context: Context) : InstallationMethod {
      * scripts all assume POSIX-or-better shell syntax that fish
      * doesn't speak; a rootfs without bash gets `/bin/sh`.
      */
-    fun ptyShellExec(
+    override fun ptyShellExec(
         rootfs: String,
-        graphics: GraphicsBackend? = null,
-        command: String? = null,
-    ): PtyExec {
+        graphics: GraphicsBackend?,
+        command: String?,
+    ): PtyCapableMethod.PtyExec {
         val env = spawnEnvelope(rootfs, graphics)
         val argv = buildList {
             addAll(env.argv)
@@ -213,7 +194,7 @@ class TawcrootMethod(context: Context) : InstallationMethod {
                 add("-l")
             }
         }
-        return PtyExec(argv, env.hostEnv, env.cwd)
+        return PtyCapableMethod.PtyExec(argv, env.hostEnv, env.cwd)
     }
 
     /**
@@ -227,22 +208,14 @@ class TawcrootMethod(context: Context) : InstallationMethod {
      * (me.phie.tawc.remote, which hands this to native as JSON) spawn
      * from it; the caller owns setsid.
      */
-    data class SpawnEnvelope(
-        val argv: List<String>,
-        val shell: String,
-        val hostEnv: List<String>,
-        val cwd: String,
-        val commandShell: String,
-    )
-
-    fun spawnEnvelope(rootfs: String, graphics: GraphicsBackend? = null): SpawnEnvelope {
+    override fun spawnEnvelope(rootfs: String, graphics: GraphicsBackend?): PtyCapableMethod.SpawnEnvelope {
         val externalBinds = externalBindsFor(rootfs)
         val assetBinds = assetBinds()
         val andoHostDir = store.andoHostDir(rootfs)
         val tmpdir = prepareSpawn(rootfs, assetBinds, externalBinds)
         val shell = RootShell.resolve(File(rootfs))
         val argv = rootfsArgv(rootfs, graphics, assetBinds, externalBinds, andoHostDir, shell)
-        return SpawnEnvelope(
+        return PtyCapableMethod.SpawnEnvelope(
             argv, shell, listOf("TMPDIR=$tmpdir"), homeCwd(rootfs, tmpdir), RootShell.command(File(rootfs)),
         )
     }

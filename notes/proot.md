@@ -6,12 +6,14 @@ ptrace-based fake chroot. This note covers what makes it work on
 Android, the non-obvious bits we hit during integration, and the
 maintenance contract for the vendored sources.
 
-**Status: dev-only, not officially supported.** [tawcroot](tawcroot/README.md)
-is the default and only officially supported install method; release
-builds ship only tawcroot (see `notes/installation.md` "Install
-methods"). proot remains in debug builds for performance comparisons
-and as a fallback during tawcroot bring-up — it is not exposed to
-release users. chroot is in the same boat (see [notes/chroot.md](chroot.md)).
+**Status: release-supported, alongside [tawcroot](tawcroot/README.md).**
+tawcroot is the default for new installs; proot is the equal
+compatibility option and ships in every channel (release included) for
+work that needs SysV IPC (`makepkg`, AUR helpers, `dpkg-buildpackage`)
+or a broader syscall surface. It is slower because every syscall is
+intercepted via ptrace. chroot remains debug-only (it needs root; see
+[notes/chroot.md](chroot.md)). A READY slot can switch between
+tawcroot and proot once from Distro info → Change method.
 
 libhybris-driven GPU acceleration works under proot too: `ProotMethod`
 binds `/apex /vendor /system /system_ext` into the
@@ -202,18 +204,52 @@ The full list of things Android does differently that we paper over:
    fresh each time, so `adb install -r` and Play Store auto-updates
    work without any cold-start fix-up.
 
+8. **Stacked seccomp SIGSYS** — the app's targetSdk 36 filter traps
+   `chdir`/`fchdir`/`getcwd`, `link`/`linkat`, `unlink`/`unlinkat`,
+   `rmdir`, `faccessat2`, the stat family, identity syscalls and raw
+   syscall 452 (`fchmodat2`); proot's default handler answers ENOSYS.
+   `deps/proot-patches/03-seccomp-chdir.patch` emulates each one and
+   backports Termux's ARM/ARM64 `SYSARG_1` restore (a synthesized
+   sysexit otherwise clobbers the blocked syscall's first argument
+   with its fake result).
+
+9. **`linkat(fd, "", ..., AT_EMPTY_PATH)`** — systemd publishes
+   `O_TMPFILE` files this way (`systemd-hwdb`, atomic writers). The
+   device kernel returns EINVAL, so
+   `deps/proot-patches/06-link2symlink-empty-path.patch` copies the
+   fd's contents to the translated target at sysexit. The tawcroot↔
+   proot converter also relies on real files for link-store symlinks.
+
+10. **systemd chroot detection** — `/proc/1/root` is SELinux-denied
+    to the app uid, which made every ALPM systemd hook log "Failed to
+    check for chroot() environment". [RootfsEnv] sets
+    `SYSTEMD_IN_CHROOT=1`; the hooks now skip cleanly.
+
 ## Maintenance contract
 
 `scripts/build-proot.sh` pins to a specific Termux/proot commit
 (`PROOT_REV`). Bump deliberately when you want changes from
 upstream.
 
-We apply one tiny source patch automatically (`apply_local_patches`
-in `scripts/build-proot.sh`, run after each fetch/checkout):
+Local changes live in `deps/proot-patches/*.patch` and are applied
+idempotently after each fetch/checkout (`git apply --reverse --check`
+first). Current stack:
 
-- `deps/proot/src/extension/ashmem_memfd/ashmem_memfd.c` needs `#include
-  <string.h>` to compile under NDK clang. The patch is idempotent
-  via a grep guard, so reclones are safe.
+- `01-sysvipc-memfd-fallback.patch` — shm via memfd/tempfile when
+  `/dev/ashmem` is absent.
+- `02-cli-setsid.patch` — proot calls `setsid(2)` itself (toybox
+  `setsid` forks on Android 11/12).
+- `03-seccomp-chdir.patch` — SIGSYS compatibility layer + Termux
+  ARM/ARM64 first-argument restore.
+- `04-fchmodat-symlink.patch` — symlink `fchmodat` EOPNOTSUPP → success
+  in the fake root.
+- `05-fchmodat2-enter.patch` — raw syscall 452 is a no-op.
+- `06-link2symlink-empty-path.patch` — `AT_EMPTY_PATH` linkat copy
+  fallback.
+- `07-ashmem-string-include.patch` — NDK clang needs
+  `<string.h>` in `ashmem_memfd.c`.
+
+Every patch must reverse-apply cleanly against a fresh checkout.
 
 If the Termux fork ever stops compiling under our NDK toolchain, the
 options in roughly increasing pain:
@@ -225,12 +261,11 @@ options in roughly increasing pain:
    the SIGSYS handler from Termux's `src/tracee/seccomp.c` or
    write your own. Don't do this unless you have a reason.
 
-## Parked dev-only issues
+## Known limitations
 
-proot is debug-build-only and not on the path to a fix. The following
-issues are documented here so they don't sit in `issues/` clogging the
-real backlog. Re-promote to `issues/` only if proot stops being
-dev-only.
+These don't block the release path. The following issues are
+documented here so they don't sit in `issues/` clogging the real
+backlog; promote one to `issues/` if it starts affecting users.
 
 ### `ProcessBuilder` exec of proot fails silently — shell wrapper in place
 

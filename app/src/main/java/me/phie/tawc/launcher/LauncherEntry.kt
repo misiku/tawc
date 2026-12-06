@@ -4,7 +4,8 @@ import android.content.Context
 import me.phie.tawc.R
 import me.phie.tawc.compositor.NativeBridge
 import me.phie.tawc.install.Installation
-import me.phie.tawc.install.TawcrootMethod
+import me.phie.tawc.install.InstallationMethod
+import me.phie.tawc.install.PtyCapableMethod
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -110,7 +111,7 @@ data class LauncherEntry(
          *  with their hide state from [store]. */
         fun builtinsFor(context: Context, inst: Installation, store: LauncherEntries?): List<LauncherEntry> =
             Builtin.entries
-                .filter { !it.opensTerminal || inst.method == TawcrootMethod.KEY }
+                .filter { !it.opensTerminal || InstallationMethod.forKey(context, inst.method) is PtyCapableMethod }
                 .map { builtin(context, it, store?.isHidden(it.id) == true) }
 
         /**

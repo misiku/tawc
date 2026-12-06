@@ -72,6 +72,33 @@ object RootfsCleaner {
      * Throws [IOException] on the first sub-step failure; the caller
      * is expected to record `FAILED` state if the dir survives.
      */
+    /**
+     * Remove the tawcroot hardlink-emulation store after a successful
+     * conversion to a method that doesn't understand its token
+     * symlinks. Only valid once the metadata flip committed; a live
+     * tawcroot slot would lose its link objects.
+     */
+    fun removeLinkStore(
+        store: InstallationStore,
+        id: String,
+        log: (String) -> Unit = {},
+    ) {
+        if (!Installation.isValidId(id)) {
+            throw IOException("removeLinkStore refused: invalid install id '$id'")
+        }
+        val storeDir = File(store.installationDir(id), DistroArchive.STORE)
+        if (!storeDir.exists()) return
+        val path = storeDir.absolutePath
+        log("rm: tawcroot link store at $path")
+        val r = Sh.run(
+            "chmod -R u+rwX ${Sh.quote(path)} 2>/dev/null; " +
+                "find ${Sh.quote(path)} -xdev -depth -delete >/dev/null",
+        )
+        if (!r.ok) {
+            throw IOException("link store delete failed (exit ${r.exitCode}): ${r.output}")
+        }
+    }
+
     fun wipe(
         store: InstallationStore,
         id: String,

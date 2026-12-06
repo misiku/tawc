@@ -1,17 +1,11 @@
 package me.phie.tawc.install
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import com.github.luben.zstd.ZstdOutputStream
 import me.phie.tawc.BuildConfig
 import me.phie.tawc.install.util.AndroidFsOps
 import me.phie.tawc.install.util.FsOps
 import me.phie.tawc.install.util.FsStat
-import me.phie.tawc.remote.RemoteSession
-import me.phie.tawc.tasks.ProcessScanner
-import me.phie.tawc.terminal.TerminalSessions
-import me.phie.tawc.terminal.kill
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.apache.commons.compress.archivers.tar.TarConstants
@@ -57,9 +51,9 @@ internal object DistroExporter {
             if (inst.method != TawcrootMethod.KEY) {
                 throw IOException("only tawcroot distros can be exported (method: ${inst.method})")
             }
-            if (!DistroBusy.mark(id)) throw IOException("distro '$id' is already being exported")
+            if (!DistroBusy.mark(id, "being exported")) throw IOException("distro '$id' is already being exported")
             try {
-                quiesce(context, store, id, log)
+                DistroQuiesce.quiesce(context, store, id, log, "export")
                 val installDir = store.installationDir(id)
                 val metadata = store.metadataFile(id).readBytes()
                 val versionCode = try {
@@ -83,38 +77,6 @@ internal object DistroExporter {
                 return writer.write(manifest, metadata, compress(out, log), progress)
             } finally {
                 DistroBusy.clear(id)
-            }
-        }
-    }
-
-    /**
-     * Stop everything running in [id] and settle its link store. The
-     * caller holds the [DistroBusy] mark, so nothing new can start.
-     */
-    private fun quiesce(context: Context, store: InstallationStore, id: String, log: (String) -> Unit) {
-        log("[export] stopping programs in '$id'")
-        RemoteSession.stopFor(id)
-        // Tabs close through their normal exit path once the shells die.
-        Handler(Looper.getMainLooper()).post {
-            for (s in TerminalSessions.list(id)) s.kill()
-        }
-        val installDir = store.installationDir(id)
-        val rootfs = store.rootfsDir(id).absolutePath
-        ProcessScanner.killAllInRootfs(
-            rootfsPath = rootfs,
-            installId = id,
-            includeChroot = false,
-            extraCmdlinePath = installDir.absolutePath,
-            log = { log("[export] kill: $it") },
-        )
-        val storeDir = File(installDir, DistroArchive.STORE)
-        if (storeDir.isDirectory) {
-            // Any tawcroot session start replays a pending link-store
-            // journal (tawcroot_linkstore_recover_now).
-            val r = TawcrootMethod(context).runNoop(rootfs)
-            if (!r.ok) throw IOException("link store recovery spawn failed (exit ${r.exitCode}): ${r.output}")
-            if (File(storeDir, "intent").exists()) {
-                throw IOException("link store has pending recovery; open a terminal in '$id' once and retry")
             }
         }
     }

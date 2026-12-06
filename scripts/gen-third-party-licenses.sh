@@ -46,6 +46,14 @@ command -v cargo >/dev/null || { echo "ERROR: cargo not found" >&2; exit 1; }
     echo "ERROR: deps/xwayland-src/libmd missing; run scripts/build-xwayland.sh first" >&2
     exit 1
 }
+[ -d "$ROOT_DIR/deps/proot" ] || {
+    echo "ERROR: deps/proot missing; run scripts/build-proot.sh --fetch-only first" >&2
+    exit 1
+}
+[ -d "$ROOT_DIR/deps/proot-deps/talloc-2.4.4" ] || {
+    echo "ERROR: talloc checkout missing; run scripts/build-proot.sh --fetch-only first" >&2
+    exit 1
+}
 
 echo "=== Resolving Maven artifacts (releaseRuntimeClasspath) ==="
 GRADLE_LIST="$ROOT_DIR/app/build/third-party-licenses/gradle-deps.txt"
@@ -84,6 +92,8 @@ NATIVE = {
     "cleat": "deps/cleat",
     "OpenSSH (sftp-server)": "deps/openssh-portable",
     "termux-app (terminal-emulator, terminal-view, termux-shared extra-keys)": "deps/termux-app",
+    "proot (Termux fork)": "deps/proot",
+    "talloc (statically linked into proot)": "deps/proot-deps/talloc-2.4.4",
 }
 for d in sorted((ROOT / "deps/xwayland-src").iterdir()):
     if d.is_dir():
@@ -164,6 +174,8 @@ def dedup_key(text):
 
 
 FAMILIES = [
+    # LGPL texts quote/incorporate GPL text, so match them first.
+    (r"GNU LESSER GENERAL PUBLIC LICENSE.*Version 3", "GNU LGPL v3"),
     (r"GNU GENERAL PUBLIC LICENSE.*Version 3", "GNU GPL v3"),
     (r"GNU LESSER GENERAL PUBLIC LICENSE.*Version 2\.1", "GNU LGPL v2.1"),
     (r"GNU GENERAL PUBLIC LICENSE.*Version 2", "GNU GPL v2"),

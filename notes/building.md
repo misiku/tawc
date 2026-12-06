@@ -610,10 +610,13 @@ Auto-invoked by Gradle's `buildProot<Abi>` task; standalone:
 ```bash
 scripts/build-proot.sh                # current host's primary ABI
 scripts/build-proot.sh --abi=both     # both Android ABIs
+scripts/build-proot.sh --fetch-only   # checkout + talloc + patches, no NDK
 scripts/build-proot.sh --clean        # wipe and rebuild
 ```
 
-See [proot.md](proot.md) for why we use Termux's fork.
+Local fixes live in the tracked `deps/proot-patches/*.patch` stack and
+are applied idempotently after each checkout; see
+[proot.md](proot.md) for the list and why we use Termux's fork.
 
 ### tawcroot (systrap proot replacement → ships in APK as jniLib)
 

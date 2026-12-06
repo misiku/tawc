@@ -1,6 +1,7 @@
 # Remote access
 
-⋮ → **Remote access** (home screen and drawer row, READY tawcroot installs
+⋮ → **Remote access** (home screen and drawer row, READY installs whose
+method implements `PtyCapableMethod` (tawcroot/proot)
 only — the terminal's gate) makes the open distro reachable over ssh,
 either **over the local network** (default) or **from anywhere via a
 relay**, [sshyeet.com](https://sshyeet.com) by default (the field takes a
@@ -105,7 +106,7 @@ catches the rest and reports `failed`).
 
 ### Spawning
 
-`TawcrootMethod.spawnEnvelope` returns the tawcroot argv up to and
+The method's `spawnEnvelope` (tawcroot or proot) returns its argv up to and
 including the guest env (`… -- /usr/bin/env -i K=V …`), the
 resolved root shell, and the host-side `TMPDIR`/cwd; the terminal's
 `ptyShellExec` is built on it too. Native appends `TERM`, `SSH_CLIENT`,

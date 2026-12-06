@@ -7,13 +7,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import me.phie.tawc.BuildConfig
 import me.phie.tawc.compositor.NativeBridge
+import me.phie.tawc.install.InstallationMethod
 import me.phie.tawc.install.InstallationStore
-import me.phie.tawc.install.TawcrootMethod
+import me.phie.tawc.install.PtyCapableMethod
 import me.phie.tawc.session.Hold
 import me.phie.tawc.session.Reason
 import me.phie.tawc.session.SessionHolds
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
@@ -191,8 +193,11 @@ object RemoteSession {
         idleSeconds: Long,
     ): String {
         val store = InstallationStore(context)
+        val inst = store.load(installId) ?: throw IOException("install '$installId' not found")
+        val method = InstallationMethod.forKey(context, inst.method) as? PtyCapableMethod
+            ?: throw IOException("install method '${inst.method}' cannot host remote access")
         val rootfs = store.rootfsDir(installId).absolutePath
-        val env = TawcrootMethod(context).spawnEnvelope(rootfs)
+        val env = method.spawnEnvelope(rootfs)
         val t = when (transport) {
             is Transport.Relay -> JSONObject().put("kind", "relay").put("relay", transport.url)
             is Transport.Local -> JSONObject().put("kind", "local").put("addrs", JSONArray(transport.addrs))

@@ -27,6 +27,7 @@
 #   scripts/build-proot.sh --abi=x86_64     # emulator
 #   scripts/build-proot.sh --abi=both
 #   scripts/build-proot.sh --clean          # wipe build dirs first
+#   scripts/build-proot.sh --fetch-only     # fetch sources/talloc, no NDK/build
 
 set -euo pipefail
 
@@ -61,33 +62,22 @@ REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source=lib/deps.sh
 source "$SCRIPT_DIR/lib/deps.sh"
 PROOT_DIR="$(dep_dir proot)"
+PATCH_DIR="$REPO_DIR/deps/proot-patches"
 DEPS_DIR="$REPO_DIR/deps/proot-deps"
 TALLOC_DIR="$DEPS_DIR/talloc-${TALLOC_VERSION}"
 JNILIBS_DIR="$REPO_DIR/app/src/main/jniLibs"
 
-# NDK lookup mirrors scripts/build-libxkbcommon.sh — see that script for rationale.
-if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-    DEFAULT_SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"
-    if [ -d "$DEFAULT_SDK/ndk" ]; then
-        ANDROID_NDK_HOME="$DEFAULT_SDK/ndk/$(ls -1 "$DEFAULT_SDK/ndk" | sort -V | tail -1)"
-    fi
-fi
-if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
-    echo "ERROR: ANDROID_NDK_HOME not set and no NDK found under \$ANDROID_HOME/ndk." >&2
-    exit 1
-fi
-NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-[ -x "$NDK_BIN/llvm-ar" ] || { echo "ERROR: NDK toolchain missing at $NDK_BIN" >&2; exit 1; }
-
 # ---------------------------------------------------------------------------
 ABI=""
 CLEAN=0
+FETCH_ONLY=0
 for arg in "$@"; do
     case "$arg" in
         --abi=aarch64|--abi=arm64) ABI="aarch64" ;;
         --abi=x86_64)              ABI="x86_64" ;;
         --abi=both)                ABI="both" ;;
         --clean)                   CLEAN=1 ;;
+        --fetch-only)              FETCH_ONLY=1 ;;
         *) echo "ERROR: unknown arg: $arg" >&2; exit 1 ;;
     esac
 done
@@ -117,6 +107,22 @@ apply_local_patches() {
         echo "==> patching ashmem_memfd.c (add #include <string.h>)"
         sed -i '0,/^#include /{s|^#include |#include <string.h>\n#include |}' "$f"
     fi
+
+    # TAWC's own patches, applied idempotently.  The reverse-check
+    # distinguishes "already applied" from "needs applying"; a real
+    # conflict fails the build instead of silently shipping unpatched
+    # proot.
+    local p
+    shopt -s nullglob
+    for p in "$PATCH_DIR"/*.patch; do
+        if git -C "$PROOT_DIR" apply --reverse --check "$p" >/dev/null 2>&1; then
+            echo "    patch already applied: $(basename "$p")"
+        else
+            echo "==> applying $(basename "$p")"
+            git -C "$PROOT_DIR" apply "$p"
+        fi
+    done
+    shopt -u nullglob
 }
 
 fetch_talloc() {
@@ -409,6 +415,25 @@ EOF
 # ---------------------------------------------------------------------------
 fetch_proot
 fetch_talloc
+
+if [ "$FETCH_ONLY" = "1" ]; then
+    echo "==> fetch-only: proot + talloc are ready (no build)"
+    exit 0
+fi
+
+# NDK lookup mirrors scripts/build-libxkbcommon.sh — see that script for rationale.
+if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+    DEFAULT_SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"
+    if [ -d "$DEFAULT_SDK/ndk" ]; then
+        ANDROID_NDK_HOME="$DEFAULT_SDK/ndk/$(ls -1 "$DEFAULT_SDK/ndk" | sort -V | tail -1)"
+    fi
+fi
+if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
+    echo "ERROR: ANDROID_NDK_HOME not set and no NDK found under \$ANDROID_HOME/ndk." >&2
+    exit 1
+fi
+NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+[ -x "$NDK_BIN/llvm-ar" ] || { echo "ERROR: NDK toolchain missing at $NDK_BIN" >&2; exit 1; }
 
 case "$ABI" in
     aarch64|x86_64) build_talloc "$ABI"; build_proot "$ABI" ;;

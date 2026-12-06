@@ -20,7 +20,7 @@ import me.phie.tawc.install.InstallationMethod
 import me.phie.tawc.install.InstallationStore
 import me.phie.tawc.install.MethodRunHelper
 import me.phie.tawc.install.Sh
-import me.phie.tawc.install.TawcrootMethod
+import me.phie.tawc.install.PtyCapableMethod
 import me.phie.tawc.install.UserRootfsSession
 import me.phie.tawc.install.distro.DistroRegistry
 
@@ -91,7 +91,7 @@ object EntryLauncher {
         }
         val graphics = graphicsFor(entry)
         if (entry.terminal) {
-            if (method is TawcrootMethod) {
+            if (method is PtyCapableMethod) {
                 val command = envPrefix(entry.env) + entry.exec
                 appContext.startActivity(
                     MainActivity.commandIntent(appContext, inst.id, command, entry.name.ifEmpty { entry.id }, graphics)
@@ -99,7 +99,7 @@ object EntryLauncher {
                 )
                 return
             }
-            Log.w(TAG, "terminal entry ${entry.id}: native terminal is tawcroot-only, running headless")
+            Log.w(TAG, "terminal entry ${entry.id}: method has no pty path, running headless")
         }
         launchGui(
             appContext,
@@ -346,7 +346,7 @@ object EntryLauncher {
             LauncherEntry.Builtin.UPDATE -> DistroRegistry.forInstallation(inst)?.upgradeCommand
             LauncherEntry.Builtin.ADD_ENTRY -> return
         }
-        if (method !is TawcrootMethod || (builtin == LauncherEntry.Builtin.UPDATE && exec == null)) {
+        if (method !is PtyCapableMethod || (builtin == LauncherEntry.Builtin.UPDATE && exec == null)) {
             LaunchErrorActivity.start(
                 appContext,
                 appContext.getString(R.string.launcher_launch_failed_title, entry.name),

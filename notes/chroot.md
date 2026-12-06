@@ -4,14 +4,13 @@ Real `chroot(2)` into the rootfs via Magisk's `su`. Fastest path
 (no syscall translation, no ptrace tracer), but needs root and
 runs everything inside the chroot as uid 0.
 
-**Status: dev-only, not officially supported.** [tawcroot](tawcroot/README.md)
-is the default and only officially supported install method; release
-builds ship only tawcroot. chroot stays in debug builds because it's
-the syscall-translation-free baseline for perf comparison and the
+**Status: dev-only (debug builds).** [tawcroot](tawcroot/README.md) is
+the default and proot is the equal compatibility option; both ship in
+release builds. chroot stays in debug builds because it needs root —
+it's the syscall-translation-free baseline for perf comparison and the
 fastest way to repro rootfs-side bugs against a stock Arch userland.
-It is not exposed to release users — `app/build.gradle.kts` flips
-`BuildConfig.METHOD_CHROOT_ENABLED` off for release. proot is in the
-same boat (see [notes/proot.md](proot.md)).
+`app/build.gradle.kts` flips `BuildConfig.METHOD_CHROOT_ENABLED` off
+for release.
 
 ## What it ships
 
@@ -70,7 +69,7 @@ with `r"/"`) so paths containing `.` don't over-match other mounts.
 chroot is debug-build-only and not on the path to a fix. The
 following issues are documented here so they don't sit in `issues/`
 clogging the real backlog. Re-promote to `issues/` only if chroot
-stops being dev-only. proot's parked issues are at the bottom of
+stops being dev-only. proot's known limitations are at the bottom of
 [notes/proot.md](proot.md).
 
 ### Every process inside the chroot runs as uid 0

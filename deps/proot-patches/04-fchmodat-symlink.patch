@@ -1,0 +1,42 @@
+diff --git a/src/syscall/exit.c b/src/syscall/exit.c
+index df41084..acb5403 100644
+--- a/src/syscall/exit.c
++++ b/src/syscall/exit.c
+@@ -92,11 +92,37 @@ void translate_syscall_exit(Tracee *tracee)
+ 	 */
+ 	syscall_number = get_sysnum(tracee, ORIGINAL);
+ 	syscall_result = peek_reg(tracee, CURRENT, SYSARG_RESULT);
++
++	/* fchmodat2 is newer than proot's sysnum table; enter.c turned it
++	 * into PR_void.  Report success so libarchive doesn't warn. */
++	if (peek_reg(tracee, ORIGINAL, SYSARG_NUM) == 452) {
++		poke_reg(tracee, SYSARG_RESULT, 0);
++		goto end;
++	}
++
+ 	switch (syscall_number) {
+ 	case PR_brk:
+ 		translate_brk_exit(tracee);
+ 		goto end;
+ 
++	case PR_fchmodat: {
++		/* libarchive restores symlink modes with
++		 * fchmodat(..., AT_SYMLINK_NOFOLLOW); Linux rejects that
++		 * with EOPNOTSUPP, which pacman reports as a warning.
++		 * The mode of a symlink is meaningless here, so treat it
++		 * as success. */
++		if ((int) syscall_result == -EOPNOTSUPP) {
++			char path[PATH_MAX];
++			struct stat st;
++			status = get_sysarg_path(tracee, path, SYSARG_2);
++			if (status >= 0 && lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
++				status = 0;
++				break;
++			}
++		}
++		goto end;
++	}
++
+ 	case PR_getcwd: {
+ 		char path[PATH_MAX];
+ 		size_t new_size;

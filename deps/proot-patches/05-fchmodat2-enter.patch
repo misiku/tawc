@@ -1,0 +1,20 @@
+diff --git a/src/syscall/enter.c b/src/syscall/enter.c
+index 8c3eb2e..f1e2732 100644
+--- a/src/syscall/enter.c
++++ b/src/syscall/enter.c
+@@ -116,6 +116,15 @@ int translate_syscall_enter(Tracee *tracee)
+ 	if (status > 0)
+ 		return 0;
+ 
++	/* fchmodat2 (452) is newer than proot's sysnum table.  TAWC's fake
++	 * root treats permissions as cosmetic, and libarchive uses it to
++	 * restore symlink modes (kernel EOPNOTSUPP -> pacman warning).
++	 * Turn it into a no-op; the exit handler forces result 0. */
++	if (peek_reg(tracee, ORIGINAL, SYSARG_NUM) == 452) {
++		set_sysnum(tracee, PR_void);
++		return 0;
++	}
++
+ 	/* Translate input arguments. */
+ 	syscall_number = get_sysnum(tracee, ORIGINAL);
+ 	switch (syscall_number) {

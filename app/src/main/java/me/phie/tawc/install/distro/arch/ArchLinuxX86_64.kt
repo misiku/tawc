@@ -48,7 +48,8 @@ internal object ArchLinuxX86_64 : Distro {
     override val basePackages: List<String> = ArchPacmanCommon.DEFAULT_BASE_PACKAGES
 
     private const val MIRROR_LIST =
-        "Server = https://geo.mirror.pkgbuild.com/\$repo/os/\$arch"
+        "Server = https://mirrors.bfsu.edu.cn/archlinux/\$repo/os/\$arch\n" +
+            "Server = https://geo.mirror.pkgbuild.com/\$repo/os/\$arch"
 
     /**
      * x86_64 Arch's stock kernel package is `linux`; firmware is in

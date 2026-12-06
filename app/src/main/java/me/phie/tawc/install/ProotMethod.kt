@@ -1,6 +1,7 @@
 package me.phie.tawc.install
 
 import android.content.Context
+import android.system.Os
 import me.phie.tawc.AppPaths
 import me.phie.tawc.GraphicsBackend
 import me.phie.tawc.Settings
@@ -24,10 +25,11 @@ import java.io.File
  * because contexts (configuration changes, alternate users) can shift
  * the path.
  */
-class ProotMethod(context: Context) : InstallationMethod {
-    private val appPaths = AppPaths.from(context)
+class ProotMethod(context: Context) : InstallationMethod, PtyCapableMethod {
+    private val appContext = context.applicationContext
+    private val appPaths = AppPaths.from(appContext)
     private val tawcShare: String = appPaths.shareDir.absolutePath
-    private val store = InstallationStore(context)
+    private val store = InstallationStore(appContext)
 
     /** Absolute path to the vendored proot binary on disk. */
     val prootBin: String =
@@ -139,63 +141,30 @@ class ProotMethod(context: Context) : InstallationMethod {
      * still apply.
      */
     override fun startInside(rootfs: String, command: String?, graphics: GraphicsBackend?): Process {
-        LinkerConfig.install(rootfs)
-        // Pre-create the bind targets and proot's scratch dir. proot
-        // refuses to bind to a guest path that doesn't exist on disk,
-        // so we materialise `<rootfs>/usr/share/tawc` (the wayland
-        // socket bind) and the libhybris bind mounts (see
-        // [LIBHYBRIS_BIND_DIRS]) before invoking it.
-        File(prootTmpDir).mkdirs()
-        File(devShmDir).mkdirs()
-        File(rootfs, TawcrootMethod.GUEST_TAWC_SHARE_DIR.removePrefix("/")).mkdirs()
-        for (dir in LIBHYBRIS_BIND_DIRS) {
-            File(rootfs, dir.removePrefix("/")).mkdirs()
-        }
-        // Source for the X11-socket fake bind plus the wayland socket
-        // dir. Compositor mkdirs the X11-unix subdir before launching
-        // Xwayland too; recreating here is harmless and lets pre-
-        // compositor entries (install steps, tests) bind it without
-        // relying on launch order. The bare /share dir is also mkdir'd
-        // so proot can satisfy the `-b` source-must-exist check on a
-        // fresh device before the compositor has run.
-        File(tawcShare).mkdirs()
-        File("$tawcShare/xtmp/.X11-unix").mkdirs()
-
-        // Per-distro ando socket dir (notes/ando.md), only when enabled
-        // (andoHostDir is null otherwise and also creates the host end,
-        // satisfying proot's `-b` source-must-exist check). Materialise
-        // the guest bind point too.
+        val sysdata = prepareSpawn(rootfs)
         val andoHostDir = store.andoHostDir(rootfs)
-        if (andoHostDir != null) {
-            File(rootfs, TawcrootMethod.GUEST_ANDO_DIR.removePrefix("/")).mkdirs()
-        }
-
-        // We invoke proot through `/system/bin/sh -c …` rather than as
-        // direct ProcessBuilder argv. Direct exec of the proot binary
-        // from app context produces a silent exit-255 (process forks,
-        // the loader stub fails to execve_no_trans through the
-        // SELinux+seccomp gauntlet); the shell-mediated path works.
+        val invokeArgv = prootArgv(rootfs, andoHostDir, sysdata) +
+            RootfsEnv.envArgv(
+                RootfsEnv.Method.PROOT,
+                graphics ?: Settings.graphicsBackend,
+                chdir = false,
+            ) +
+            listOf("/bin/bash") +
+            if (command != null) listOf("-lc", command) else listOf("-l")
+        // We invoke proot through `/system/bin/sh -c 'exec "$0" "$@"'`
+        // rather than as direct ProcessBuilder argv. Direct exec of the
+        // proot binary from app context produces a silent exit-255
+        // (process forks, the loader stub fails to execve_no_trans
+        // through the SELinux+seccomp gauntlet); the shell-mediated path
+        // works.  Passing the real argv through `"$@"` keeps every
+        // argument exact without shell quoting.
         //
-        // setsid upholds the rootfs-session invariant (see
-        // notes/rootfs-sessions.md): every chroot invocation runs in
-        // its own session.
-        //
-        // The user command is passed as positional arg `$1` to dodge
-        // shell-layer quoting — sh -c "<script>" $0 $1 makes $1 = the
-        // user command verbatim.
-        val invokeArgv =
-            prootArgv(rootfs, andoHostDir) + RootfsEnv.envArgv(RootfsEnv.Method.PROOT, graphics ?: Settings.graphicsBackend)
-        val invokeShell = invokeArgv.joinToString(" ") { Sh.quote(it) }
-        val script = if (command != null) {
-            "exec /system/bin/setsid $invokeShell /bin/bash -lc \"\$1\""
-        } else {
-            "exec /system/bin/setsid $invokeShell /bin/bash -l"
-        }
-        val argv = listOf(
-            "/system/bin/sh", "-c", script,
-            "tawc-proot",                  // $0
-            command ?: "",                 // $1 (ignored if no command)
-        )
+        // `exec` preserves the pid, and proot's own setsid(2) (vendored
+        // patch) makes that pid the session id.  We deliberately do not
+        // use toybox's setsid: 0.8.3-0.8.5 setpgid(0,0) first, so
+        // setsid() fails and the tool forks, returning a short-lived
+        // parent and breaking launch tracking (notes/rootfs-sessions.md).
+        val argv = shellWrapped(invokeArgv)
         // PROOT_TMP_DIR & PROOT_LOADER via env on the host-side proot
         // process — cleared at the env -i barrier so they don't leak
         // into the in-rootfs bash. PROOT_TMP_DIR avoids /tmp (not app-
@@ -209,6 +178,94 @@ class ProotMethod(context: Context) : InstallationMethod {
                 it.environment()["PROOT_LOADER"] = prootLoader
             }
             .start()
+    }
+
+    /**
+     * Materialise proot's scratch/bind targets and fake sysdata before
+     * any spawn surface.  Also refuses to run while the slot is busy
+     * (conversion/export).
+     *
+     * proot rejects a bind whose target is missing, so every guest path
+     * we bind must exist under the rootfs first.  The fake sysdata lives
+     * outside the rootfs and is repaired on each spawn.
+     */
+    private fun prepareSpawn(rootfs: String): List<ProotSysdata.Entry> {
+        store.idForRootfs(rootfs)?.let { DistroBusy.check(it) }
+        LinkerConfig.install(rootfs)
+        val sysdata = ProotSysdata.ensure(appContext)
+
+        File(prootTmpDir).mkdirs()
+        File(devShmDir).mkdirs()
+        runCatching { Os.chmod(devShmDir, 0x3FF) } // 01777, like /dev/shm
+        File(rootfs, TawcrootMethod.GUEST_TAWC_SHARE_DIR.removePrefix("/")).mkdirs()
+        File(rootfs, "dev/shm").mkdirs()
+        for (dir in LIBHYBRIS_BIND_DIRS) {
+            File(rootfs, dir.removePrefix("/")).mkdirs()
+        }
+        File(tawcShare).mkdirs()
+        File("$tawcShare/xtmp/.X11-unix").mkdirs()
+
+        val andoHostDir = store.andoHostDir(rootfs)
+        if (andoHostDir != null) {
+            File(rootfs, TawcrootMethod.GUEST_ANDO_DIR.removePrefix("/")).mkdirs()
+        }
+        return sysdata
+    }
+
+    /** `/system/bin/sh -c 'exec "$0" "$@"' <argv…>`; see [startInside]. */
+    private fun shellWrapped(argv: List<String>): List<String> =
+        listOf("/system/bin/sh", "-c", "exec \"\$0\" \"\$@\"") + argv
+
+    private fun hostEnv(): List<String> = listOf(
+        "PROOT_TMP_DIR=$prootTmpDir",
+        "PROOT_LOADER=$prootLoader",
+        "TMPDIR=$prootTmpDir",
+    )
+
+    /**
+     * The proot spawn envelope used by the in-app terminal and remote
+     * access: proot argv plus the guest env, with the caller appending
+     * `TERM`/requested vars and the shell.  The outer `/system/bin/sh`
+     * keeps the final proot exec on the allowed shell-mediated path.
+     */
+    override fun spawnEnvelope(rootfs: String, graphics: GraphicsBackend?): PtyCapableMethod.SpawnEnvelope {
+        val sysdata = prepareSpawn(rootfs)
+        val andoHostDir = store.andoHostDir(rootfs)
+        val argv = prootArgv(rootfs, andoHostDir, sysdata) +
+            RootfsEnv.envArgv(
+                RootfsEnv.Method.PROOT,
+                graphics ?: Settings.graphicsBackend,
+                chdir = false,
+            )
+        return PtyCapableMethod.SpawnEnvelope(
+            argv = shellWrapped(argv),
+            shell = RootShell.resolve(File(rootfs)),
+            hostEnv = hostEnv(),
+            cwd = rootfs,
+            commandShell = RootShell.command(File(rootfs)),
+        )
+    }
+
+    /** Interactive pty shell / `-lc` command, same shape as tawcroot's. */
+    override fun ptyShellExec(
+        rootfs: String,
+        graphics: GraphicsBackend?,
+        command: String?,
+    ): PtyCapableMethod.PtyExec {
+        val env = spawnEnvelope(rootfs, graphics)
+        val argv = buildList {
+            addAll(env.argv)
+            add("TERM=xterm-256color")
+            add("COLORTERM=truecolor")
+            if (command != null) {
+                add(env.commandShell)
+                add("-lc"); add(command)
+            } else {
+                add(env.shell)
+                add("-l")
+            }
+        }
+        return PtyCapableMethod.PtyExec(argv, env.hostEnv, env.cwd)
     }
 
     /**
@@ -247,50 +304,11 @@ class ProotMethod(context: Context) : InstallationMethod {
      * [InstallationStore.andoHostDir]: non-null only when ando is
      * enabled for the install owning [rootfs], read per-spawn.
      */
-    private fun prootArgv(rootfs: String, andoHostDir: String?): List<String> = buildList {
-        add(prootBin)
-        addAll(listOf("-r", rootfs))
-        addAll(listOf("-0", "-w", "/"))
-        add("--kill-on-exit")
-        add("--link2symlink")
-        addAll(listOf("-b", "/dev"))
-        addAll(listOf("-b", "/proc"))
-        addAll(listOf("-b", "/sys"))
-        // Override /dev/shm with an app-writable cache dir. Must come
-        // after `-b /dev`; proot honours later binds for overlapping
-        // paths. See [devShmDir] for why this is needed.
-        addAll(listOf("-b", "$devShmDir:/dev/shm"))
-        // libhybris bridges glibc-side mesa/Vulkan to bionic GPU
-        // drivers, which live in /apex + /vendor + /system.
-        // ChrootMounter bind-mounts these for the chroot path; we
-        // mirror the same set via proot's `-b` flag here. Bind targets
-        // that don't exist on the host (e.g. /system_ext on older
-        // Androids) are filtered out before this point — see
-        // [LIBHYBRIS_BIND_DIRS]. The bionic linker config is not bound:
-        // [LinkerConfig] copies it into the rootfs instead.
-        for (dir in LIBHYBRIS_BIND_DIRS) {
-            addAll(listOf("-b", dir))
-        }
-        // Expose JUST the compositor's `share/` subdir at
-        // /usr/share/tawc inside the rootfs — wayland socket and
-        // Xwayland's xtmp dir live there. Deliberately not the whole
-        // <appData> tree (which would expose libhybris's asset
-        // extract, the proot scratch dir, and everything else under
-        // <filesDir> to in-rootfs writes — see notes/installation.md
-        // "/usr/share/tawc"). RootfsEnv sets WAYLAND_DISPLAY to the
-        // in-rootfs path; no /tmp/wayland-0 symlink needed.
-        addAll(listOf("-b", "$tawcShare:${TawcrootMethod.GUEST_TAWC_SHARE_DIR}"))
-        // Per-distro ando socket dir at its own guest path (GUEST_ANDO_DIR,
-        // not under the shared /usr/share/tawc bind). Only when ando is
-        // enabled; a disabled guest has no such bind.
-        andoHostDir?.let { addAll(listOf("-b", "$it:${TawcrootMethod.GUEST_ANDO_DIR}")) }
-        // Surface Xwayland's listening socket at the canonical X11
-        // path. Asymmetric bind, no in-rootfs symlink. Pre-created in
-        // [startInside] so proot accepts the source. libxcb hardcodes
-        // /tmp/.X11-unix/X<N> for the `:N` form of $DISPLAY, so we
-        // can't just expose it via /usr/share/tawc.
-        addAll(listOf("-b", "$tawcShare/xtmp/.X11-unix:/tmp/.X11-unix"))
-    }
+    private fun prootArgv(
+        rootfs: String,
+        andoHostDir: String?,
+        sysdata: List<ProotSysdata.Entry>,
+    ): List<String> = buildArgv(prootBin, rootfs, andoHostDir, sysdata, devShmDir, tawcShare)
 
     companion object {
         const val KEY = "proot"
@@ -312,6 +330,66 @@ class ProotMethod(context: Context) : InstallationMethod {
          * libhybris itself is ABI-gated out — the libhybris asset
          * isn't shipped for x86_64).
          */
+        /**
+         * The proot argv every spawn prefixes.  Pure (no Android APIs)
+         * so the exact flag/bind ordering is unit-testable; the caller
+         * appends `RootfsEnv.envArgv` and the shell.
+         *
+         * Ordering matters: proot resolves overlapping guest paths by
+         * the more specific (longer) bind, and a later bind overrides an
+         * earlier one.  `/dev/shm`, `/dev/urandom`, fake `/proc` entries
+         * and `/sys/fs/selinux` therefore follow their parent binds.
+         */
+        internal fun buildArgv(
+            prootBin: String,
+            rootfs: String,
+            andoHostDir: String?,
+            sysdata: List<ProotSysdata.Entry>,
+            devShmDir: String,
+            tawcShare: String,
+        ): List<String> = buildList {
+            add(prootBin)
+            addAll(listOf("-r", rootfs))
+            addAll(listOf("-0", "-w", if (File(rootfs, "root").isDirectory) "/root" else "/"))
+            add("--kill-on-exit")
+            add("--link2symlink")
+            add("-L") // correct lstat sizes for symlinks
+            add("--sysvipc")
+            add("--kernel-release=${ProotSysdata.KERNEL_RELEASE}")
+
+            addAll(listOf("-b", "/dev"))
+            addAll(listOf("-b", "/dev/urandom:/dev/random"))
+            // Private /dev/shm; must follow `-b /dev`.
+            addAll(listOf("-b", "$devShmDir:/dev/shm"))
+
+            addAll(listOf("-b", "/proc"))
+            addAll(ProotSysdata.bindArgs(sysdata.filter { it.guest.startsWith("/proc/") }))
+            if (!File("/dev/fd").exists()) {
+                addAll(listOf("-b", "/proc/self/fd:/dev/fd"))
+            }
+            for ((host, guest) in listOf(
+                "/proc/self/fd/0" to "/dev/stdin",
+                "/proc/self/fd/1" to "/dev/stdout",
+                "/proc/self/fd/2" to "/dev/stderr",
+            )) {
+                if (!File(guest).exists()) addAll(listOf("-b", "$host:$guest"))
+            }
+
+            addAll(listOf("-b", "/sys"))
+            addAll(ProotSysdata.bindArgs(sysdata.filter { it.guest.startsWith("/sys/") }))
+
+            // libhybris bridges glibc-side mesa/Vulkan to the bionic GPU
+            // drivers under /apex + /vendor + /system.  The bionic linker
+            // config is copied by [LinkerConfig], not bound.
+            for (dir in LIBHYBRIS_BIND_DIRS) addAll(listOf("-b", dir))
+
+            // Expose only the compositor's share/ subdir, not all of
+            // <appData>.  RootfsEnv points WAYLAND_DISPLAY here.
+            addAll(listOf("-b", "$tawcShare:${TawcrootMethod.GUEST_TAWC_SHARE_DIR}"))
+            andoHostDir?.let { addAll(listOf("-b", "$it:${TawcrootMethod.GUEST_ANDO_DIR}")) }
+            addAll(listOf("-b", "$tawcShare/xtmp/.X11-unix:/tmp/.X11-unix"))
+        }
+
         val LIBHYBRIS_BIND_DIRS: List<String> = listOf(
             "/apex",
             "/vendor",

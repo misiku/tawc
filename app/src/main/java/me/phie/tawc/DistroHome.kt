@@ -10,7 +10,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.termux.terminal.TerminalSession
 import me.phie.tawc.install.distro.DistroRegistry
 import me.phie.tawc.install.Installation
-import me.phie.tawc.install.TawcrootMethod
+import me.phie.tawc.install.PtyCapableMethod
 import me.phie.tawc.launcher.AppsPane
 import me.phie.tawc.terminal.TerminalPane
 import me.phie.tawc.terminal.TerminalSessions
@@ -34,7 +34,7 @@ import me.phie.tawc.ui.paneTopRowHeightPx
 internal class DistroHome(
     private val activity: AppCompatActivity,
     inst: Installation,
-    method: TawcrootMethod?,
+    method: PtyCapableMethod?,
     private val host: Host,
 ) : TerminalPane.Host {
 

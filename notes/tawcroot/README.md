@@ -8,14 +8,13 @@ same compat envelope at meaningfully lower syscall overhead, fewer
 compat hacks, and a codebase shaped for our needs rather than
 inherited from proot's ptrace heritage.
 
-**Status: default and only officially supported install method.**
-Release builds ship only tawcroot; chroot/proot are dev-only and only
-appear in debug builds. See `notes/installation.md` "Install methods"
-for the build-time gating.
+**Status: default install method, release-supported.** Release builds
+ship tawcroot and proot; chroot is debug-only. See
+`notes/installation.md` "Install methods" for the build-time gating.
 
-`deps/proot/` (the Termux fork we vendor for the dev-only proot method)
-is a reference for Android quirks proot already solved, but **don't
-port proot's architecture**: its tracer/tracee design doesn't fit a
+`deps/proot/` (the Termux fork we vendor for the proot method) is a
+reference for Android quirks proot already solved, but **don't port
+proot's architecture**: its tracer/tracee design doesn't fit a
 single-process systrap model.
 
 ## What it is, in one paragraph

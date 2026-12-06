@@ -26,13 +26,27 @@ distributed APK under GPLv3. See `termux-extrakeys/build.gradle.kts` and
 This is a deliberate trade, not an accident: the alternative is
 reimplementing the extra-keys toolbar.
 
-## What is *not* in the release APK
+## proot and talloc
 
-`proot` is **GPLv2-only**, which is genuinely incompatible with GPLv3.
-It stays out of release builds by construction — proot is a debug-only
-install method, so `lib/arm64-v8a/` in a release APK contains
-`libtawcroot.so` and no proot. If proot ever became release-supported,
-this incompatibility would have to be resolved first.
+Release APKs now ship proot (the Termux fork) and its statically
+linked talloc.
+
+- **proot is GPL-2.0-or-later.** All 72 source headers say "either
+  version 2 of the License, or (at your option) any later version"
+  (the `COPYING` file is the v2 text). GPLv2-or-later composes with
+  the GPLv3 the APK is under.
+- **talloc 2.4.4 is LGPL-3.0-or-later** (`LICENSE` is the LGPLv3
+  text; the source headers say "either version 3 … or any later").
+  It is linked statically into `libproot.so`. The LGPL obligations
+  are met the same way as for the rest of the GPLv3 binary: the
+  complete corresponding source (talloc version + URL + SHA-256 and
+  the proot checkout pin are in `scripts/build-proot.sh` and
+  `deps/deps.list`) and the build scripts needed to relink are
+  published with each tag. The in-app licenses screen lists both.
+
+chroot remains debug-only (it requires Magisk `su`), so a release
+`lib/arm64-v8a/` has `libtawcroot.so`, `libproot.so` and
+`libproot-loader.so`, but no chroot helper.
 
 libhybris ships a mixed license set (Apache-2.0, BSD variants, ISC, MIT,
 LGPLv2.1, GPL3). LGPLv2.1 §3 permits use under GPLv2-or-later, so it

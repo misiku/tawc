@@ -20,7 +20,7 @@ Play policy moves; re-verify the policy-dependent items below before acting.
   does not bite, and nothing depends on a low `targetSdk`.
 - `-PtawcAllFilesAccess=false` already strips `MANAGE_EXTERNAL_STORAGE` and
   hides the binds UI (`AllFilesAccess.declared`).
-- Release variant already drops proot/chroot and their binaries.
+- Release variant ships proot and drops chroot and its binaries.
 - Cleartext is off (`network_security_config.xml`), no GMS, no trackers, no
   ads, no analytics: the Data safety form should be "no data collected".
 - `fastlane/metadata/android/en-US/` has title, short/full description, icon

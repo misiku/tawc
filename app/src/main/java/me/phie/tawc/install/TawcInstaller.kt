@@ -97,6 +97,12 @@ internal object TawcInstaller {
         id: String,
         log: (String) -> Unit,
     ) {
+        if (DistroBusy.isBusy(id)) {
+            // A conversion/export owns the slot; leave its stamp alone so
+            // the next start (after the operation) refreshes normally.
+            log("tawc-installer: $id is busy — skipping refresh")
+            return
+        }
         val installation = store.load(id) ?: run {
             log("tawc-installer: $id has no metadata.json — skipping")
             return
@@ -138,19 +144,7 @@ internal object TawcInstaller {
         //    e.g. x86_64 emulator with no libhybris asset has nothing
         //    to install — we still record the (empty) manifest + stamp
         //    so the next app start hits the no-op fast path.
-        val newManifest = mutableListOf<TawcInstall>()
-        for (provider in providers) {
-            val entries = try {
-                provider.entries(context, installation.method)
-            } catch (e: Exception) {
-                throw IOException(
-                    "tawc-installer: provider ${provider.name} failed to enumerate: $e",
-                    e,
-                )
-            }
-            log("tawc-installer: ${provider.name}: ${entries.size} entries")
-            newManifest += entries
-        }
+        val newManifest = entriesFor(context, installation.method, log)
 
         // 3. Apply. The order matches the manifest order; the same
         //    order will be used at wipe time on the next refresh.
@@ -179,6 +173,87 @@ internal object TawcInstaller {
             return
         }
         log("tawc-installer: $id refreshed (${newManifest.size} entries)")
+    }
+
+    /** Current provider manifest for [methodKey]. Shared by install,
+     *  app-upgrade refresh and [MethodConverter]. */
+    internal fun entriesFor(
+        context: Context,
+        methodKey: String,
+        log: (String) -> Unit,
+    ): List<TawcInstall> {
+        val out = mutableListOf<TawcInstall>()
+        for (provider in providers) {
+            val entries = try {
+                provider.entries(context, methodKey)
+            } catch (e: Exception) {
+                throw IOException(
+                    "tawc-installer: provider ${provider.name} failed to enumerate: $e",
+                    e,
+                )
+            }
+            log("tawc-installer: ${provider.name}: ${entries.size} entries")
+            out += entries
+        }
+        return out
+    }
+
+    /**
+     * Additive refresh for a method conversion. Unlike [installInto]
+     * this must not wipe first: the source method stays usable until
+     * the caller flips `metadata.json`. Applies the target manifest,
+     * atomically flips method + stamp + manifest in one write, then
+     * best-effort removes files only the old manifest had.
+     */
+    internal fun convertInto(
+        context: Context,
+        store: InstallationStore,
+        id: String,
+        targetKey: String,
+        log: (String) -> Unit,
+    ): Int {
+        val installation = store.load(id)
+            ?: throw IOException("tawc-installer: '$id' has no metadata.json")
+        if (installation.state != Installation.State.READY) {
+            throw IOException("tawc-installer: '$id' is ${installation.state}, not READY")
+        }
+        val rootfs = store.rootfsDir(id)
+        if (!rootfs.isDirectory) {
+            throw IOException("tawc-installer: '$id' rootfs missing at $rootfs")
+        }
+
+        val newManifest = entriesFor(context, targetKey, log)
+        for (entry in newManifest) {
+            if (Thread.currentThread().isInterrupted) {
+                throw java.io.InterruptedIOException("conversion cancelled")
+            }
+            applyToRootfs(rootfs, entry)
+        }
+
+        val stamp = CompositorService.currentExtractStamp(context)
+        val saved = store.update(id) { current ->
+            if (current.state != Installation.State.READY) {
+                null
+            } else {
+                current.copy(
+                    method = targetKey,
+                    tawcStamp = stamp,
+                    tawcInstalls = newManifest,
+                )
+            }
+        } ?: throw IOException("tawc-installer: '$id' metadata changed during conversion")
+
+        for (old in manifestOnlyIn(installation.tawcInstalls, newManifest)) {
+            removeFromRootfs(rootfs, old, log)
+        }
+        log("tawc-installer: '$id' converted to $targetKey (${saved.tawcInstalls.size} entries)")
+        return saved.tawcInstalls.size
+    }
+
+    /** Entries present in [old] with a dest absent from [new]. */
+    internal fun manifestOnlyIn(old: List<TawcInstall>, new: List<TawcInstall>): List<TawcInstall> {
+        val newDests = new.mapTo(HashSet()) { it.dest }
+        return old.filter { it.dest !in newDests }
     }
 
     /**
@@ -262,31 +337,49 @@ internal object TawcInstaller {
     private fun applyToRootfs(rootfs: File, entry: TawcInstall) {
         val target = File(rootfs, entry.dest.removePrefix("/"))
         target.parentFile?.mkdirs()
-        // Pre-clear so we don't follow a stale symlink when copying.
+
+        // A directory at dest can't be replaced by rename(2); clear it.
+        // Files and symlinks are replaced atomically below.
         try {
-            Os.remove(target.absolutePath)
-        } catch (e: ErrnoException) {
-            if (e.errno != OsConstants.ENOENT) {
-                // Best-effort — directory at the path, or a truly
-                // unkillable inode. Let the next operation fail with
-                // a more specific error if it can't proceed.
+            if (OsConstants.S_ISDIR(Os.lstat(target.absolutePath).st_mode)) {
+                if (!target.deleteRecursively()) {
+                    throw IOException("could not clear directory $target")
+                }
             }
+        } catch (e: ErrnoException) {
+            if (e.errno != OsConstants.ENOENT) throw e
         }
+
         when (entry.type) {
             TawcInstall.Type.LINK -> {
+                try {
+                    Os.remove(target.absolutePath)
+                } catch (e: ErrnoException) {
+                    if (e.errno != OsConstants.ENOENT) throw e
+                }
                 Os.symlink(entry.src, target.absolutePath)
             }
             TawcInstall.Type.COPY -> {
-                File(entry.src).inputStream().use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
-                }
-                // Preserve executable bit from the source: libhybris
-                // .so files come out of the asset extract with mode
-                // 0711 and we want that to follow into the rootfs so
-                // dlopen works. Other modes don't matter for our
-                // current providers.
-                if (File(entry.src).canExecute()) {
-                    target.setExecutable(true, false)
+                // Stage then rename so a crash mid-copy never leaves a
+                // truncated file where a working one used to be (the
+                // conversion path runs this against a live READY slot).
+                val tmp = File.createTempFile(".${target.name}.tawc-", ".tmp", target.parentFile)
+                try {
+                    File(entry.src).inputStream().use { input ->
+                        tmp.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    // Preserve executable bit from the source: libhybris
+                    // .so files come out of the asset extract with mode
+                    // 0711 and we want that to follow into the rootfs so
+                    // dlopen works. Other modes don't matter for our
+                    // current providers.
+                    if (File(entry.src).canExecute()) {
+                        tmp.setExecutable(true, false)
+                    }
+                    Os.rename(tmp.absolutePath, target.absolutePath)
+                } catch (t: Throwable) {
+                    runCatching { tmp.delete() }
+                    throw t
                 }
             }
         }

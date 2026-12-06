@@ -118,9 +118,9 @@ inside the builder VM, which would need the URL served and trusted there.
   libexpat and openjdk 21.0.11 → 21.0.12 bumps have all still matched.
   Each F-Droid build log lists the package versions their builder
   installed; diff it against ours when a release fails to reproduce.
-- **Network.** The recipe's prebuild fetches every dep (29 git repos
-  from github.com and gitlab.freedesktop.org, plus libmd from Debian)
-  from upstream hosts. `scripts/lib/deps.sh` retries with backoff, but a
+- **Network.** The recipe's prebuild fetches every dep (30 git repos
+  from github.com and gitlab.freedesktop.org, plus libmd from Debian
+  and talloc from samba.org) from upstream hosts. `scripts/lib/deps.sh` retries with backoff, but a
   host that is down for longer, or blocks F-Droid's builders, still
   fails the build (v7 died fetching libmd from `archive.hadrons.org`,
   since dropped). Mirroring the freedesktop repos on GitHub as

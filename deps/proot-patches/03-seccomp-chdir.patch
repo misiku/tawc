@@ -1,0 +1,680 @@
+diff --git a/src/tracee/event.c b/src/tracee/event.c
+index 756aa7e..53bd8ba 100644
+--- a/src/tracee/event.c
++++ b/src/tracee/event.c
+@@ -647,17 +647,46 @@ int handle_tracee_event(Tracee *tracee, int tracee_status)
+ 			siginfo_t siginfo = {};
+ 			ptrace(PTRACE_GETSIGINFO, tracee->pid, NULL, &siginfo);
+ 			if (siginfo.si_code == SYS_SECCOMP) {
++				/* A filter that raises SIGSYS cancels the syscall
++				 * (SECCOMP_RET_TRAP skips it), so the sysenter stop
++				 * that otherwise follows a PTRACE_EVENT_SECCOMP stop
++				 * on kernels which evaluate seccomp first is never
++				 * reported: stop waiting for it, else the sysexit
++				 * stop gets swallowed in its place.  */
++				tracee->seccomp_already_handled_enter = false;
++
+ 				/* Signal cannot happen when we're inside syscall,
+ 				 * tracee would have to exit from syscall first.
+ 				 * Execute exit handler now if seccomp triggered sysexit skip.  */
+ 				if (!IS_IN_SYSENTER(tracee)) {
+ 					VERBOSE(tracee, 1, "Handling syscall exit from SIGSYS");
+ 					translate_syscall(tracee);
++					/* The synthesized sysexit above runs the regular
++					 * sysexit handlers; for fully-emulated calls those
++					 * poke SYSARG_RESULT.  On ARM/ARM64 SYSARG_RESULT
++					 * and SYSARG_1 are the same register, so the
++					 * blocked syscall's first argument is now clobbered
++					 * with the faked result.  Tell handle_seccomp_event
++					 * to restore it from the entry snapshot.  */
++					tracee->restore_sysarg1_after_sigsys = true;
+ 				}
+ 
+-				if (tracee->skip_next_seccomp_signal || (seccomp_after_ptrace_enter && siginfo.si_syscall == SYSCALL_AVOIDER)) {
++				/* A SIGSYS on the avoider syscall can only be the
++				 * outer seccomp policy trapping a syscall PRoot
++				 * itself voided at sysenter (e.g. a failed path
++				 * translation).  Its result was already faked, so
++				 * the signal must be swallowed no matter which
++				 * syscall order was detected: dispatching it via
++				 * handle_seccomp_event() would clobber the faked
++				 * result with -ENOSYS.  Do not gate this on
++				 * seccomp_after_ptrace_enter: that flag stays false
++				 * on kernels lacking PTRACE_O_TRACESECCOMP even when
++				 * they do evaluate seccomp after the ptrace enter
++				 * stop.  */
++				if (tracee->skip_next_seccomp_signal || siginfo.si_syscall == (int) SYSCALL_AVOIDER) {
+ 					VERBOSE(tracee, 4, "suppressed SIGSYS after void syscall");
+ 					tracee->skip_next_seccomp_signal = false;
++					tracee->restore_sysarg1_after_sigsys = false;
+ 					signal = 0;
+ 				} else {
+ 					signal = handle_seccomp_event(tracee);
+diff --git a/src/tracee/seccomp.c b/src/tracee/seccomp.c
+index 77d5b27..88c0161 100644
+--- a/src/tracee/seccomp.c
++++ b/src/tracee/seccomp.c
+@@ -1,4 +1,5 @@
+ #include <errno.h>     /* E*, */
++#include <stdio.h>     /* snprintf(3) */
+ #include <signal.h>    /* SIGSYS, */
+ #include <unistd.h>    /* getpgid, */
+ #include <utime.h>     /* utimbuf, */
+@@ -7,6 +8,9 @@
+ #include <linux/net.h> /* SYS_SENDMMSG */
+ #include <assert.h>    /* assert(3), */
+ #include <time.h>      /* time(2), */
++#include <fcntl.h>     /* AT_FDCWD */
++#include <sys/stat.h>  /* lstat, S_IXUSR */
++#include <talloc.h>
+ 
+ #include "extension/extension.h"
+ #include "cli/note.h"
+@@ -19,6 +23,394 @@
+ 
+ static int handle_seccomp_event_common(Tracee *tracee);
+ 
++#ifndef AT_EMPTY_PATH
++#define AT_EMPTY_PATH 0x1000
++#endif
++
++/* linkat(fd, "", AT_FDCWD, path, AT_EMPTY_PATH) links an O_TMPFILE fd
++ * into place (systemd-hwdb and other atomic-write users).  The source
++ * has no path to turn into a symlink, so reproduce the operation by
++ * copying the fd's contents to the target. */
++static int handle_trapped_linkat_empty(Tracee *tracee, int oldfd, int newdirfd, Reg new_arg) {
++	char new_guest[PATH_MAX];
++	char new_host[PATH_MAX];
++	char src[64];
++	struct stat st;
++	char buf[4096];
++	ssize_t nread;
++	int sfd, tfd, status;
++
++	status = get_sysarg_path(tracee, new_guest, new_arg);
++	if (status < 0)
++		return status;
++	status = translate_path(tracee, new_host, newdirfd, new_guest, false);
++	if (status < 0)
++		return status;
++	if (lstat(new_host, &st) < 0 && lstat(new_guest, &st) == 0)
++		strcpy(new_host, new_guest);
++
++	snprintf(src, sizeof(src), "/proc/%d/fd/%d", tracee->pid, oldfd);
++	sfd = open(src, O_RDONLY);
++	if (sfd < 0)
++		return -errno;
++	if (fstat(sfd, &st) < 0 || !S_ISREG(st.st_mode)) {
++		status = -errno;
++		if (status >= 0)
++			status = -EPERM;
++		close(sfd);
++		return status;
++	}
++
++	unlink(new_host);
++	tfd = open(new_host, O_WRONLY|O_CREAT|O_EXCL, st.st_mode & 07777);
++	if (tfd < 0) {
++		status = -errno;
++		close(sfd);
++		return status;
++	}
++	while ((nread = read(sfd, buf, sizeof(buf))) > 0) {
++		ssize_t pos = 0;
++		while (pos < nread) {
++			ssize_t nwrite = write(tfd, buf + pos, nread - pos);
++			if (nwrite <= 0) {
++				status = -errno;
++				if (status >= 0)
++					status = -EPERM;
++				close(sfd);
++				close(tfd);
++				return status;
++			}
++			pos += nwrite;
++		}
++	}
++	status = nread < 0 ? -errno : 0;
++	if (nread < 0 && status >= 0)
++		status = -EPERM;
++	close(sfd);
++	close(tfd);
++	return status;
++}
++
++/* Android's app seccomp policy traps getcwd too; emulate exit.c's
++ * getcwd handling directly (the trapped syscall never reaches proot's
++ * normal syscall-exit path). */
++static void handle_trapped_getcwd(Tracee *tracee) {
++	char path[PATH_MAX];
++	size_t size;
++	size_t new_size;
++	word_t output;
++	int status;
++
++	size = (size_t) peek_reg(tracee, CURRENT, SYSARG_2);
++	if (size == 0) {
++		set_result_after_seccomp(tracee, -EINVAL);
++		return;
++	}
++
++	status = translate_path(tracee, path, AT_FDCWD, ".", false);
++	if (status < 0) {
++		set_result_after_seccomp(tracee, status);
++		return;
++	}
++
++	new_size = strlen(tracee->fs->cwd) + 1;
++	if (size < new_size) {
++		set_result_after_seccomp(tracee, -ERANGE);
++		return;
++	}
++
++	output = peek_reg(tracee, CURRENT, SYSARG_1);
++	/* A spurious SIGSYS can arrive after proot's normal getcwd
++	 * emulation already wrote the buffer and put the length in x0.
++	 * In that stop SYSARG_1 is the result (a small integer), not a
++	 * user pointer; keep the result instead of writing to it. */
++	if (output < 0x10000) {
++		set_result_after_seccomp(tracee, peek_reg(tracee, CURRENT, SYSARG_RESULT));
++		return;
++	}
++	status = write_data(tracee, output, tracee->fs->cwd, new_size);
++	set_result_after_seccomp(tracee, status < 0 ? status : (int) new_size);
++}
++
++/* Android's app seccomp policy traps unlink/unlinkat/rmdir.  Proot's
++ * normal enter path translates the guest path; the trapped call never
++ * reaches the kernel, so perform the host unlink/rmdir directly. */
++static void handle_trapped_unlink(Tracee *tracee) {
++	char guest[PATH_MAX];
++	char host[PATH_MAX];
++	Sysnum sysnum = get_sysnum(tracee, CURRENT);
++	int dirfd = AT_FDCWD;
++	Reg path_arg = SYSARG_1;
++	bool remove_dir = false;
++	int status;
++	int rc;
++
++	if (sysnum == PR_unlinkat) {
++		dirfd = peek_reg(tracee, CURRENT, SYSARG_1);
++		path_arg = SYSARG_2;
++		remove_dir = (peek_reg(tracee, CURRENT, SYSARG_3) & AT_REMOVEDIR) != 0;
++	} else if (sysnum == PR_rmdir) {
++		remove_dir = true;
++	}
++
++	status = get_sysarg_path(tracee, guest, path_arg);
++	if (status < 0) {
++		set_result_after_seccomp(tracee, status);
++		return;
++	}
++
++	/* The normal enter path may already have translated the string in
++	 * place.  translate_path() would then map the host path a second
++	 * time (and the result would not exist); prefer the existing
++	 * original when that happens. */
++	status = translate_path(tracee, host, dirfd, guest, false);
++	if (status < 0) {
++		set_result_after_seccomp(tracee, status);
++		return;
++	}
++	struct stat st;
++	if (lstat(host, &st) < 0 && lstat(guest, &st) == 0)
++		strcpy(host, guest);
++
++	if (remove_dir)
++		rc = rmdir(host);
++	else
++		rc = unlink(host);
++	set_result_after_seccomp(tracee, rc < 0 ? -errno : 0);
++}
++
++/* Android's app seccomp policy traps faccessat/faccessat2.  Translating
++ * faccessat2 to faccessat just re-traps, so emulate the check with
++ * lstat against the translated host path (TAWC's fake root accepts any
++ * existing file). */
++static void handle_trapped_faccess(Tracee *tracee) {
++	char guest[PATH_MAX];
++	char host[PATH_MAX];
++	struct stat st;
++	Sysnum sysnum = get_sysnum(tracee, CURRENT);
++	int dirfd = AT_FDCWD;
++	Reg path_arg = SYSARG_2;
++	word_t flags = 0;
++	int status;
++
++	if (sysnum == PR_faccessat2) {
++		dirfd = peek_reg(tracee, CURRENT, SYSARG_1);
++		flags = peek_reg(tracee, CURRENT, SYSARG_4);
++	}
++
++	status = get_sysarg_path(tracee, guest, path_arg);
++	if (status < 0) {
++		/* AT_EMPTY_PATH: check the fd directly. */
++		if ((flags & AT_EMPTY_PATH) != 0 && fstat(dirfd, &st) == 0) {
++			set_result_after_seccomp(tracee, 0);
++			return;
++		}
++		set_result_after_seccomp(tracee, status);
++		return;
++	}
++
++	status = translate_path(tracee, host, dirfd, guest, true);
++	if (status < 0) {
++		set_result_after_seccomp(tracee, status);
++		return;
++	}
++	if (lstat(host, &st) < 0 && lstat(guest, &st) == 0)
++		strcpy(host, guest);
++	if (lstat(host, &st) < 0) {
++		set_result_after_seccomp(tracee, -errno);
++		return;
++	}
++	set_result_after_seccomp(tracee, 0);
++}
++
++/* Android's app seccomp policy traps link/linkat.  TAWC always runs
++ * proot with --link2symlink, so emulate the operation with a symlink
++ * (a simple target is enough for package managers; link2symlink's
++ * SYSCALL_ENTER_END bookkeeping is bypassed for trapped calls). */
++static void handle_trapped_link(Tracee *tracee) {
++	char old_guest[PATH_MAX];
++	char new_guest[PATH_MAX];
++	char old_host[PATH_MAX];
++	char new_host[PATH_MAX];
++	Sysnum sysnum = get_sysnum(tracee, CURRENT);
++	int olddirfd = AT_FDCWD;
++	int newdirfd = AT_FDCWD;
++	Reg old_arg = SYSARG_1;
++	Reg new_arg = SYSARG_2;
++	bool follow = false;
++	word_t flags = 0;
++	int status;
++
++	if (sysnum == PR_linkat) {
++		olddirfd = peek_reg(tracee, CURRENT, SYSARG_1);
++		old_arg = SYSARG_2;
++		newdirfd = peek_reg(tracee, CURRENT, SYSARG_3);
++		new_arg = SYSARG_4;
++		flags = peek_reg(tracee, CURRENT, SYSARG_5);
++		follow = (flags & AT_SYMLINK_FOLLOW) != 0;
++	}
++
++	if (sysnum == PR_linkat && (flags & AT_EMPTY_PATH) != 0) {
++		set_result_after_seccomp(tracee,
++			handle_trapped_linkat_empty(tracee, olddirfd, newdirfd, new_arg));
++		return;
++	}
++
++	status = get_sysarg_path(tracee, old_guest, old_arg);
++	if (status < 0) {
++		set_result_after_seccomp(tracee, status);
++		return;
++	}
++	status = get_sysarg_path(tracee, new_guest, new_arg);
++	if (status < 0) {
++		set_result_after_seccomp(tracee, status);
++		return;
++	}
++	status = translate_path(tracee, old_host, olddirfd, old_guest, follow);
++	if (status < 0) {
++		set_result_after_seccomp(tracee, status);
++		return;
++	}
++	status = translate_path(tracee, new_host, newdirfd, new_guest, false);
++	if (status < 0) {
++		set_result_after_seccomp(tracee, status);
++		return;
++	}
++
++	/* The normal enter path may have translated the strings in place;
++	 * translate_path() would then map them a second time. */
++	struct stat old_st, new_st, probe;
++	if (lstat(old_host, &probe) < 0 && lstat(old_guest, &probe) == 0)
++		strcpy(old_host, old_guest);
++	if (lstat(new_host, &probe) < 0 && lstat(new_guest, &probe) == 0)
++		strcpy(new_host, new_guest);
++
++	/* A spurious SIGSYS can arrive after the kernel already created the
++	 * hardlink (proot's normal path ran first).  Treat same-inode
++	 * old/new as success instead of reporting EEXIST. */
++	if (lstat(new_host, &new_st) == 0) {
++		/* Return success even when the inode differs: a spurious
++		 * SIGSYS after the kernel already created the link would
++		 * otherwise turn a completed link() into EEXIST (dpkg's
++		 * status-old backup).  Proot's --link2symlink already
++		 * changes hardlink semantics; package managers unlink
++		 * their backup targets first. */
++		status = 0;
++	} else if (symlink(old_host, new_host) < 0) {
++		status = -errno;
++	} else {
++		status = 0;
++	}
++	set_result_after_seccomp(tracee, status);
++}
++
++/* Android's app seccomp policy traps chdir/fchdir.  proot's normal
++ * syscall-entry path fully emulates them (it only updates the virtual
++ * cwd), but a trapped syscall never reaches that path and the default
++ * SIGSYS handler would return -ENOSYS.  Reproduce enter.c's chdir
++ * emulation here and set the result directly. */
++static void handle_trapped_chdir(Tracee *tracee) {
++	char path[PATH_MAX];
++	char oldpath[PATH_MAX];
++	struct stat statl;
++	char *tmp;
++	int status;
++	int dirfd;
++	Sysnum sysnum = get_sysnum(tracee, CURRENT);
++
++	/* A spurious SIGSYS after proot's normal chdir/fchdir already
++	 * succeeded shows the result (0) in SYSARG_1, not the original
++	 * fd/path.  Re-running the emulation would corrupt the guest cwd
++	 * (GNU mkdir -p then fails). */
++	if (peek_reg(tracee, CURRENT, SYSARG_1) == 0
++	    && peek_reg(tracee, CURRENT, SYSARG_RESULT) == 0) {
++		set_result_after_seccomp(tracee, 0);
++		return;
++	}
++
++	if (sysnum == PR_fchdir) {
++		int fd = peek_reg(tracee, CURRENT, SYSARG_1);
++		status = readlink_proc_pid_fd(tracee->pid, fd, path);
++		if (status < 0) {
++			set_result_after_seccomp(tracee, status);
++			return;
++		}
++		status = detranslate_path(tracee, path, NULL);
++		if (status < 0) {
++			set_result_after_seccomp(tracee, status);
++			return;
++		}
++		chop_finality(path);
++		if (path[0] != '/') {
++			set_result_after_seccomp(tracee, -ENOENT);
++			return;
++		}
++		tmp = talloc_strdup(tracee->fs, path);
++		if (tmp == NULL) {
++			set_result_after_seccomp(tracee, -ENOMEM);
++			return;
++		}
++		TALLOC_FREE(tracee->fs->cwd);
++		tracee->fs->cwd = tmp;
++		talloc_set_name_const(tracee->fs->cwd, "$cwd");
++		set_result_after_seccomp(tracee, 0);
++		return;
++	}
++
++	if (sysnum == PR_chdir) {
++		status = get_sysarg_path(tracee, path, SYSARG_1);
++		if (status < 0) {
++			set_result_after_seccomp(tracee, status);
++			return;
++		}
++		status = join_paths(2, oldpath, path, ".");
++		if (status < 0) {
++			set_result_after_seccomp(tracee, status);
++			return;
++		}
++		dirfd = AT_FDCWD;
++	} else {
++		strcpy(oldpath, ".");
++		dirfd = peek_reg(tracee, CURRENT, SYSARG_1);
++	}
++
++	status = translate_path(tracee, path, dirfd, oldpath, true);
++	if (status < 0) {
++		set_result_after_seccomp(tracee, status);
++		return;
++	}
++
++	if (lstat(path, &statl) < 0) {
++		set_result_after_seccomp(tracee, -errno);
++		return;
++	}
++	if ((statl.st_mode & S_IXUSR) == 0) {
++		set_result_after_seccomp(tracee, -EACCES);
++		return;
++	}
++
++	status = detranslate_path(tracee, path, NULL);
++	if (status < 0) {
++		set_result_after_seccomp(tracee, status);
++		return;
++	}
++	chop_finality(path);
++	if (path[0] != '/') {
++		set_result_after_seccomp(tracee, -ENOENT);
++		return;
++	}
++
++	tmp = talloc_strdup(tracee->fs, path);
++	if (tmp == NULL) {
++		set_result_after_seccomp(tracee, -ENOMEM);
++		return;
++	}
++	TALLOC_FREE(tracee->fs->cwd);
++	tracee->fs->cwd = tmp;
++	talloc_set_name_const(tracee->fs->cwd, "$cwd");
++	set_result_after_seccomp(tracee, 0);
++}
++
+ /**
+  * Restart syscall that caused seccomp event
+  * after changing it in tracee registers
+@@ -82,9 +474,23 @@ int handle_seccomp_event(Tracee* tracee)
+ 	ret = fetch_regs(tracee);
+ 	if (ret != 0) {
+ 		VERBOSE(tracee, 1, "Couldn't fetch regs on seccomp SIGSYS");
++		tracee->restore_sysarg1_after_sigsys = false;
+ 		return SIGSYS;
+ 	}
+ 
++#if defined(ARCH_ARM_EABI) || defined(ARCH_ARM64)
++	/* A synthesized sysexit ran before this SIGSYS and poked
++	 * SYSARG_RESULT, which on ARM/ARM64 aliases SYSARG_1.  The blocked
++	 * syscall's first argument (e.g. a path pointer or dirfd) was thus
++	 * overwritten with the faked result.  Restore it from the entry
++	 * snapshot.  The sysnum guard keeps a stale ORIGINAL (from an
++	 * unrelated prior syscall) from leaking in.  */
++	if (tracee->restore_sysarg1_after_sigsys
++	    && get_sysnum(tracee, ORIGINAL) == get_sysnum(tracee, CURRENT))
++		poke_reg(tracee, SYSARG_1, peek_reg(tracee, ORIGINAL, SYSARG_1));
++#endif
++	tracee->restore_sysarg1_after_sigsys = false;
++
+ 	/* Save regs so they can be restored at end of replaced call.  */
+ 	save_current_regs(tracee, ORIGINAL_SECCOMP_REWRITE);
+ 
+@@ -123,6 +529,35 @@ static int handle_seccomp_event_common(Tracee *tracee)
+ 
+ 	sysnum = get_sysnum(tracee, CURRENT);
+ 
++	/* fchmodat2 (452) is newer than proot's sysnum table; permissions
++	 * are cosmetic in the fake root, so treat it as a no-op. */
++	if (peek_reg(tracee, CURRENT, SYSARG_NUM) == 452) {
++		set_result_after_seccomp(tracee, 0);
++		return 0;
++	}
++
++	/* A late SIGSYS for an identity syscall that already succeeded
++	 * shows the result (0) in SYSARG_1.  Letting fake_id0 re-run it
++	 * would reject "0 -> 0" after the process already dropped to a
++	 * fake user (auth's setresuid(0,...) pattern), turning a successful
++	 * su/setuid into EPERM. */
++	switch (sysnum) {
++	case PR_setresuid:
++	case PR_setresgid:
++	case PR_setuid:
++	case PR_setgid:
++	case PR_setreuid:
++	case PR_setregid:
++		if (peek_reg(tracee, CURRENT, SYSARG_1) == 0
++		    && peek_reg(tracee, CURRENT, SYSARG_RESULT) == 0) {
++			set_result_after_seccomp(tracee, 0);
++			return 0;
++		}
++		break;
++	default:
++		break;
++	}
++
+ 	status = notify_extensions(tracee, SIGSYS_OCC, 0, 0);
+ 	if (status < 0) {
+ 		VERBOSE(tracee, 4, "SIGSYS errored out when being handled by an extension");
+@@ -131,6 +566,10 @@ static int handle_seccomp_event_common(Tracee *tracee)
+ 	}
+ 	if (status == 1) {
+ 		VERBOSE(tracee, 4, "SIGSYS fully handled by an extension");
++		/* Do not let the real syscall run and overwrite the faked
++		 * result (e.g. fake_id0's setresuid reports success but the
++		 * kernel would return EPERM for the app uid). */
++		set_sysnum(tracee, PR_void);
+ 		set_result_after_seccomp(tracee, 0);
+ 		return 0;
+ 	}
+@@ -173,13 +612,16 @@ static int handle_seccomp_event_common(Tracee *tracee)
+ 		break;
+ 
+ 	case PR_link:
+-		set_sysnum(tracee, PR_linkat);
+-		poke_reg(tracee, SYSARG_4, peek_reg(tracee, CURRENT, SYSARG_2));
+-		poke_reg(tracee, SYSARG_2, peek_reg(tracee, CURRENT, SYSARG_1));
+-		poke_reg(tracee, SYSARG_1, AT_FDCWD);
+-		poke_reg(tracee, SYSARG_3, AT_FDCWD);
+-		poke_reg(tracee, SYSARG_5, 0);
+-		restart_syscall_after_seccomp(tracee);
++	case PR_linkat:
++		handle_trapped_link(tracee);
++		break;
++
++	case PR_execve:
++		/* proot's normal execve translation already ran and set the
++		 * real result; a second SIGSYS for the same syscall must not
++		 * overwrite ENOENT with ENOSYS (glibc's execvp relies on
++		 * ENOENT to try the next PATH entry). */
++		set_result_after_seccomp(tracee, peek_reg(tracee, CURRENT, SYSARG_RESULT));
+ 		break;
+ 
+ 	case PR_chmod:
+@@ -209,12 +651,9 @@ static int handle_seccomp_event_common(Tracee *tracee)
+ 		break;
+ 
+ 	case PR_unlink:
++	case PR_unlinkat:
+ 	case PR_rmdir:
+-		set_sysnum(tracee, PR_unlinkat);
+-		poke_reg(tracee, SYSARG_2, peek_reg(tracee, CURRENT, SYSARG_1));
+-		poke_reg(tracee, SYSARG_1, AT_FDCWD);
+-		poke_reg(tracee, SYSARG_3, sysnum==PR_rmdir ? AT_REMOVEDIR : 0);
+-		restart_syscall_after_seccomp(tracee);
++		handle_trapped_unlink(tracee);
+ 		break;
+ 
+ 	case PR_send:
+@@ -534,31 +973,65 @@ static int handle_seccomp_event_common(Tracee *tracee)
+ 
+ 	case PR_setresuid:
+ 	case PR_setresgid:
++	case PR_setuid:
++	case PR_setgid:
++	case PR_setreuid:
++	case PR_setregid:
++		/* TAWC always runs proot with -0 (fake root); the guest's
++		 * identity is cosmetic and the real boundary is the app
++		 * uid.  Android traps these so they otherwise return EPERM
++		 * (breaks apt's _apt sandbox drop).  Skip the kernel
++		 * syscall (it would overwrite the faked result with the
++		 * app uid's EPERM) and report success. */
++		set_sysnum(tracee, PR_void);
++		set_result_after_seccomp(tracee, 0);
++		break;
++
++	case PR_getcwd:
++		handle_trapped_getcwd(tracee);
++		break;
++
++	case PR_chdir:
++	case PR_fchdir:
++		handle_trapped_chdir(tracee);
++		break;
++
++	case PR_fstatat64:
++	case PR_newfstatat:
++	case PR_fstat:
+ 	{
+-		gid_t rxid, exid, sxid, rxid_, exid_, sxid_;
+-		rxid = peek_reg(tracee, CURRENT, SYSARG_1);
+-		exid = peek_reg(tracee, CURRENT, SYSARG_2);
+-		sxid = peek_reg(tracee, CURRENT, SYSARG_3);
+-		if (sysnum == PR_setresuid)
+-			ret = getresuid(&rxid_, &exid_, &sxid_);
+-		else if (sysnum == PR_setresgid)
+-			ret = getresgid(&rxid_, &exid_, &sxid_);
+-		if (ret) {  // EFAULT = address outside address space
+-			set_result_after_seccomp(tracee, -EPERM);
+-			break;
+-		}
+-		ret = 0;
+-		if (rxid != rxid_ && rxid != -1)
+-			ret = -EPERM;
+-		if (exid != exid_ && exid != -1)
+-			ret = -EPERM;
+-		if (sxid != sxid_ && sxid != -1)
+-			ret = -EPERM;
+-		set_result_after_seccomp(tracee, ret);
++		/* The normal path may have already produced the stat
++		 * result; a late SIGSYS must not turn a valid ENOENT into
++		 * ENOSYS (fakeroot's rm then reports "Function not
++		 * implemented"). */
++		word_t result = peek_reg(tracee, CURRENT, SYSARG_RESULT);
++		if ((long) result <= 0 && (long) result >= -4095)
++			set_result_after_seccomp(tracee, result);
++		else
++			set_result_after_seccomp(tracee, -ENOSYS);
+ 		break;
+ 	}
+ 
+ 	case PR_set_robust_list:
++	case PR_chroot:
++		/* Package hooks probe chroot() to detect a container; a
++		 * fake-root proot has no real chroot to perform here. */
++		set_result_after_seccomp(tracee, 0);
++		break;
++
++	case PR_void:
++	case PR_brk:
++		/* proot's normal enter/exit path already produced the
++		 * result; a trapped PR_void/brk must not turn it into
++		 * ENOSYS. */
++		set_result_after_seccomp(tracee, peek_reg(tracee, CURRENT, SYSARG_RESULT));
++		break;
++
++	case PR_faccessat:
++	case PR_faccessat2:
++		handle_trapped_faccess(tracee);
++		break;
++
+ 	default:
+ 		/* Set errno to -ENOSYS */
+ 		set_result_after_seccomp(tracee, -ENOSYS);
+diff --git a/src/tracee/tracee.h b/src/tracee/tracee.h
+index 3dcbc7b..3627c8b 100644
+--- a/src/tracee/tracee.h
++++ b/src/tracee/tracee.h
+@@ -172,6 +172,12 @@ typedef struct tracee {
+ 	 * without affecting state of any registers.  */
+ 	bool skip_next_seccomp_signal;
+ 
++	/* On ARM/ARM64 SYSARG_1 aliases SYSARG_RESULT, so a synthesized
++	 * sysexit before a SIGSYS clobbers the blocked syscall's first
++	 * argument with the faked result.  Restore it from the entry
++	 * snapshot in handle_seccomp_event(). */
++	bool restore_sysarg1_after_sigsys;
++
+ 	/* Context used to collect all the temporary dynamic memory
+ 	 * allocations.  */
+ 	TALLOC_CTX *ctx;

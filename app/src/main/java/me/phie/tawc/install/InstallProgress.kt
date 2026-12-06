@@ -20,6 +20,8 @@ enum class InstallStage {
     PKG_INSTALL,
     EXPORTING,
     IMPORTING,
+    /** One-time switch of an installation between tawcroot and proot. */
+    CONVERTING,
     UNMOUNTING,
     DELETING,
     DONE,

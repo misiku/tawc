@@ -78,6 +78,7 @@ internal object ArchLinuxArm : Distro {
         // archlinuxarm-keyring (SigLevel=Required-DatabaseOptional),
         // so the HTTP fallbacks are belt-and-braces, not a security
         // hole — but TLS first reduces the attack surface.
+        "Server = https://mirrors.bfsu.edu.cn/archlinuxarm/\$arch/\$repo",
         "Server = https://fl.us.mirror.archlinuxarm.org/\$arch/\$repo",
         "Server = https://ca.us.mirror.archlinuxarm.org/\$arch/\$repo",
         "Server = http://mirror.archlinuxarm.org/\$arch/\$repo",

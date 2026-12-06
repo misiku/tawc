@@ -118,10 +118,12 @@ ALIGNED="$ROOT_DIR/app/build/outputs/apk/release/app-release-aligned.apk"
 
 if [ "$DO_BUILD" -eq 1 ]; then
     echo "=== Building release APK (graphics=$GRAPHICS) ==="
-    ( cd "$ROOT_DIR" && ./gradlew "-PtawcGraphics=$GRAPHICS" assembleRelease --quiet )
+    ( cd "$ROOT_DIR" && ./gradlew "-PtawcGraphics=$GRAPHICS" \
+        "-PtawcMethods=tawcroot,proot" assembleRelease --quiet )
 fi
 
 [ -f "$UNSIGNED" ] || { echo "ERROR: $UNSIGNED not found (drop --no-build to build it)" >&2; exit 1; }
+"$SCRIPT_DIR/check-release-apk-contents.sh" "$UNSIGNED"
 
 # The signed APK lands beside the unsigned one. With --apk that is
 # wherever the caller put it — typically a handoff dir shared with the

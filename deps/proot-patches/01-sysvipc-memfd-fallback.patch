@@ -1,0 +1,83 @@
+diff --git a/src/extension/sysvipc/sysvipc_shm.c b/src/extension/sysvipc/sysvipc_shm.c
+index 6cb56e1..50a433d 100644
+--- a/src/extension/sysvipc/sysvipc_shm.c
++++ b/src/extension/sysvipc/sysvipc_shm.c
+@@ -17,6 +17,8 @@
+ #include <sys/stat.h> /* S_IR */
+ #include <sys/mman.h> /* MAP_SHARED */
+ #include <syscall.h> /* syscall() */
++#include <sys/syscall.h> /* __NR_memfd_create */
++#include <stdlib.h> /* mkstemp */
+ #include <string.h> /* memset */
+ #include <time.h> /* time */
+ #include <fcntl.h> /* open, fcntl */
+@@ -611,22 +613,60 @@ int sysvipc_shm_namespace_destructor(struct SysVIpcNamespace *ipc_namespace) {
+ 	return 0;
+ }
+ 
++#ifdef __ANDROID__
++/* /dev/ashmem is absent on modern Android.  Fall back to memfd (the
++ * real fd is passed to tracees over SCM_RIGHTS, so CLOEXEC is not
++ * needed), then to an unlinked file in PROOT_TMP_DIR for kernels or
++ * seccomp policies that reject memfd_create. */
++static int tawc_shm_memfd(size_t size, int shmid) {
++	char name[64];
++	snprintf(name, sizeof(name), "sysvshm_0x%X", shmid);
++
++	int fd = syscall(__NR_memfd_create, name, 0);
++	if (fd < 0) return -1;
++	if (ftruncate(fd, size) < 0) {
++		close(fd);
++		return -1;
++	}
++	return fd;
++}
++
++static int tawc_shm_tempfile(size_t size) {
++	const char *dir = get_temp_directory();
++	char path[512];
++	snprintf(path, sizeof(path), "%s/sysvshm.XXXXXX", dir);
++
++	int fd = mkstemp(path);
++	if (fd < 0) return -1;
++	unlink(path);
++	if (ftruncate(fd, size) < 0) {
++		close(fd);
++		return -1;
++	}
++	return fd;
++}
++#endif
++
+ static int sysvipc_shm_do_allocate(size_t size, int shmid) {
+ #ifdef __ANDROID__
+ 	int fd = open("/dev/ashmem", O_RDWR, 0);
+-	if (fd < 0) return -ENOSPC;
++	if (fd >= 0) {
++		char name_buffer[ASHMEM_NAME_LEN] = {0};
++		snprintf(name_buffer, ASHMEM_NAME_LEN - 1, "sysvshm_0x%X", shmid);
++		ioctl(fd, ASHMEM_SET_NAME, name_buffer);
+ 
+-	char name_buffer[ASHMEM_NAME_LEN] = {0};
+-	snprintf(name_buffer, ASHMEM_NAME_LEN - 1, "sysvshm_0x%X", shmid);
+-	ioctl(fd, ASHMEM_SET_NAME, name_buffer);
+-
+-	int ret = ioctl(fd, ASHMEM_SET_SIZE, size);
+-	if (ret < 0) {
++		if (ioctl(fd, ASHMEM_SET_SIZE, size) == 0)
++			return fd;
+ 		close(fd);
+-		return -ENOSPC;
+ 	}
+ 
+-	return fd;
++	fd = tawc_shm_memfd(size, shmid);
++	if (fd >= 0) return fd;
++
++	fd = tawc_shm_tempfile(size);
++	if (fd >= 0) return fd;
++
++	return -ENOSPC;
+ #else
+ 	(void) shmid;
+ 	FILE *fdesc = tmpfile();

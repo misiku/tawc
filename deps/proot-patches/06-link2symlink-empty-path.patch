@@ -1,0 +1,121 @@
+diff --git a/src/extension/link2symlink/link2symlink.c b/src/extension/link2symlink/link2symlink.c
+index d5f6241..3b9d19c 100644
+--- a/src/extension/link2symlink/link2symlink.c
++++ b/src/extension/link2symlink/link2symlink.c
+@@ -5,6 +5,7 @@
+ #include <sys/types.h> /* lstat(2), */
+ #include <sys/stat.h>  /* lstat(2), */
+ #include <errno.h>     /* E*, */
++#include <fcntl.h>     /* AT_*, */
+ #include <limits.h>    /* PATH_MAX, */
+ #include <ctype.h>     /* isdigit, */
+ 
+@@ -645,6 +646,70 @@ static int handle_linkat_from_proc_fd(Tracee *tracee) {
+ 	return 1;
+ }
+ 
++/**
++ * Emulate linkat(fd, "", AT_FDCWD, target, AT_EMPTY_PATH) after the
++ * kernel refused it.  The source is an O_TMPFILE (or similar) fd with
++ * no path; copy its contents to the translated target instead.
++ *
++ * Returns 0 on success, a negative errno on failure, or 1 when the
++ * kernel result should be left alone (not a regular fd / unreadable
++ * target path).
++ */
++static int handle_linkat_empty_exit(Tracee *tracee) {
++	char proc_path[64];
++	char target_path[PATH_MAX];
++	struct stat st;
++	char buf[4096];
++	ssize_t size, nread;
++	int source_fd, target_fd, status;
++
++	/* SYSARG_1 aliases SYSARG_RESULT on ARM/ARM64, so at sysexit it holds
++	 * the error code; the fd is only intact in the entry snapshot. */
++	snprintf(proc_path, sizeof(proc_path), "/proc/%d/fd/%d",
++		tracee->pid, (int) peek_reg(tracee, ORIGINAL, SYSARG_1));
++
++	size = read_string(tracee, target_path, peek_reg(tracee, CURRENT, SYSARG_4),
++			sizeof(target_path));
++	if (size < 0 || size >= (ssize_t) sizeof(target_path))
++		return 1;
++
++	if (stat(proc_path, &st) < 0 || !S_ISREG(st.st_mode))
++		return 1;
++
++	source_fd = open(proc_path, O_RDONLY);
++	if (source_fd < 0)
++		return 1;
++
++	/* Replace the target; systemd-style atomic writers expect this. */
++	unlink(target_path);
++	target_fd = open(target_path, O_WRONLY|O_CREAT|O_EXCL, st.st_mode & 0777);
++	if (target_fd < 0) {
++		status = -errno;
++		close(source_fd);
++		return status;
++	}
++
++	while ((nread = read(source_fd, buf, sizeof(buf))) > 0) {
++		ssize_t pos = 0;
++		while (pos < nread) {
++			ssize_t nwrite = write(target_fd, buf + pos, nread - pos);
++			if (nwrite <= 0) {
++				status = -errno;
++				if (status >= 0)
++					status = -EPERM;
++				close(source_fd);
++				close(target_fd);
++				return status;
++			}
++			pos += nwrite;
++		}
++	}
++	status = nread < 0 ? -errno : 0;
++	close(source_fd);
++	close(target_fd);
++	return status;
++}
++
+ /**
+  * Handler for this @extension.  It is triggered each time an @event
+  * occurred.  See ExtensionEvent for the meaning of @data1 and @data2.
+@@ -756,6 +821,14 @@ int link2symlink_callback(Extension *extension, ExtensionEvent event,
+ 			break;
+ 
+ 		case PR_linkat:
++			/* linkat(fd, "", AT_FDCWD, path, AT_EMPTY_PATH) links an
++			 * O_TMPFILE fd into place (systemd-hwdb and other
++			 * atomic-write users).  There is no path to turn into a
++			 * symlink: let the kernel's real result stand instead
++			 * of failing the conversion with EINVAL. */
++			if (peek_reg(tracee, CURRENT, SYSARG_5) & AT_EMPTY_PATH)
++				return 0;
++
+ 			/*
+ 			 * Handle linkat(..., "/proc/X/fd/Y", ..., AT_SYMLINK_FOLLOW)
+ 			 */
+@@ -799,7 +872,21 @@ int link2symlink_callback(Extension *extension, ExtensionEvent event,
+ 	}
+ 
+ 	case SYSCALL_EXIT_END: {
+-		return handle_sysexit_end(TRACEE(extension));
++		Tracee *tracee = TRACEE(extension);
++
++		/* Some kernels/filesystems refuse linkat(..., AT_EMPTY_PATH)
++		 * for O_TMPFILE fds with EINVAL.  Emulate the atomic publish
++		 * with a copy so systemd-hwdb and friends work. */
++		if (get_sysnum(tracee, ORIGINAL) == PR_linkat
++		    && (peek_reg(tracee, CURRENT, SYSARG_5) & AT_EMPTY_PATH) != 0
++		    && (long) peek_reg(tracee, CURRENT, SYSARG_RESULT) < 0) {
++			int r = handle_linkat_empty_exit(tracee);
++			if (r == 0)
++				poke_reg(tracee, SYSARG_RESULT, 0);
++			else if (r < 0)
++				poke_reg(tracee, SYSARG_RESULT, (word_t) r);
++		}
++		return handle_sysexit_end(tracee);
+ 	}
+ 
+ 	case TRANSLATED_PATH:
