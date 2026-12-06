@@ -220,6 +220,24 @@ class Installer(
         ))
         distro.installBasePackages(method, rootfsPath, log)
 
+        // Optional audio stack (notes/audio.md). A mirror hiccup must
+        // not fail an otherwise-good install; the distro-details
+        // "Install audio support" action retries it.
+        if (distro.audioPackages.isNotEmpty()) {
+            checkCancel()
+            progress(InstallProgress(
+                InstallStage.PKG_INSTALL,
+                context.getString(R.string.install_progress_installing_audio),
+            ))
+            try {
+                distro.installAudioPackages(method, rootfsPath, log)
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                log("audio setup failed (optional): ${t.message}")
+            }
+        }
+
         // All stages succeeded — flip to READY. From this point the
         // gate refuses install and only allows uninstall.
         store.setState(id, Installation.State.READY)

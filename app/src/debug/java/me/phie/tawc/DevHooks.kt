@@ -1,6 +1,7 @@
 package me.phie.tawc
 
 import android.app.Application
+import me.phie.tawc.dev.AudioActions
 import me.phie.tawc.dev.DevActivityTracker
 import me.phie.tawc.dev.ExecBroker
 import me.phie.tawc.dev.HomeActions
@@ -35,6 +36,7 @@ internal object DevHooks {
         InstallActions.registerAll()
         InputActions.registerAll()
         SettingsActions.registerAll()
+        AudioActions.registerAll()
         SessionActions.registerAll()
         LauncherActions.registerAll()
         HomeActions.registerAll()

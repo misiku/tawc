@@ -377,6 +377,15 @@ Commands that rely on text input should emit `READY` only after the
 client has enabled `zwp_text_input_v3`; otherwise the harness can inject
 text before the compositor accepts it.
 
+## Audio
+
+Audio playback is exercised through `audio-start` / `audio-status` /
+`audio-stop` (see [audio.md](audio.md)). A typical device check starts
+the stack, runs a guest `paplay` of a generated 440 Hz WAV, then polls
+`audio-status` until `frames` advances and asserts `underruns == 0`.
+`audio-bridge-start` isolates the FIFO/AudioTrack half without a guest
+daemon. `test-init` stops both audio singletons.
+
 ## Design Decisions
 
 - **One test binary, submodules per group:** Each group lives in its

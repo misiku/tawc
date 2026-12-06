@@ -58,6 +58,9 @@ class TawcApplication : Application() {
                 // Unlink the single shared ando socket older versions
                 // bound here (before ando went per-distro).
                 appPaths.legacyAndoSocket.delete()
+                // A killed process leaves its audio FIFO behind; the
+                // guest daemons die with the process, so these are stale.
+                appPaths.audioOutEndpoints().forEach { it.delete() }
                 AndoBrokers.refresh(this)
             } catch (t: Throwable) {
                 Log.w(TAG, "ando broker start failed", t)

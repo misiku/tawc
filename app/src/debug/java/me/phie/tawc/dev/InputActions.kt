@@ -887,6 +887,10 @@ internal object InputActions {
                 NativeBridge.imeOutput = RecordingImeOutput()
             }
             if (!ran) return ctx.fail("main loop did not run test-init within 5s")
+            // Audio singletons are process-wide; a test that started one
+            // must not leak the daemon/reader into the next test.
+            me.phie.tawc.audio.GuestAudio.stopAll()
+            me.phie.tawc.audio.AudioBridge.stopAll()
             // Restore a test pinyin profile a crashed test may have left.
             setTestFcitxPinyin(ctx, false)
             val closed = NativeBridge.nativeCloseAllClientsForTest()

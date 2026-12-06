@@ -180,6 +180,7 @@ view controllers, no Fragments; each supplies its own 48dp top row
 
 ## Audio
 
-Audio forwarding from the rootfs to Android is not implemented yet. The current
-plan is a PipeWire-first rootfs stack bridged through app-owned endpoints under
-`/usr/share/tawc/`; see [audio.md](../plans/audio.md).
+Playback is implemented: a per-distro PulseAudio `module-pipe-sink` writes
+s16le/48 kHz/stereo into `<appData>/share/audio-out-<id>`, which every method
+exposes at `/usr/share/tawc/audio-out-<id>`, and a Kotlin reader feeds
+`AudioTrack`. Capture is not implemented. See [audio.md](audio.md).

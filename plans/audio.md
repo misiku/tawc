@@ -1,7 +1,10 @@
 # Audio Bridge Plan
 
-This is the planned direction for Linux app audio in tawc. No production
-audio bridge exists yet.
+**Output is implemented (2026-12-06) and shipped:** the guest side uses
+PulseAudio + `module-pipe-sink` rather than PipeWire, for the reasons
+and design in [notes/audio.md](../notes/audio.md). This plan now covers
+the **capture / microphone** direction and the lower-latency ideas that
+were not needed for playback.
 
 ## Goal
 
@@ -22,6 +25,12 @@ audio belongs behind `AudioTrack`/`AudioRecord` or AAudio/Oboe, with the normal
 Android permission and lifecycle rules.
 
 ## Preferred Direction: PipeWire Over Pipe Tunnel
+
+> **Playback shipped with PulseAudio instead.** On-device PipeWire 1.6.12
+> under both proot and tawcroot exposed no node ports after the access
+> fix and could not play; PulseAudio `module-pipe-sink` works on both.
+> See [notes/audio.md](../notes/audio.md). The PipeWire sketch below is
+> kept as the capture/latency direction if it is revisited.
 
 Prototype a PipeWire-first audio stack in the rootfs and connect it to TAWC
 with `libpipewire-module-pipe-tunnel`.

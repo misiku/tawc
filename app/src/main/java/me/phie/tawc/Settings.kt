@@ -26,6 +26,7 @@ object Settings {
     private const val KEY_OUTPUT_REFRESH_MHZ = "output_refresh_mhz"
     private const val KEY_TERMINAL_SCALE = "terminal_scale"
     private const val KEY_XWAYLAND = "xwayland"
+    private const val KEY_AUDIO_OUTPUT = "audio_output"
     private const val KEY_POINTER_EMULATION = "pointer_emulation"
     private const val KEY_INPUT_TOOLBAR_X = "input_toolbar_x"
     private const val KEY_INPUT_TOOLBAR_Y = "input_toolbar_y"
@@ -63,6 +64,8 @@ object Settings {
         var outputRefreshMhz: Int
         var terminalScale: Float
         var xwayland: Boolean
+        /** Guest audio output (notes/audio.md); off = no PulseAudio stack. */
+        var audioOutput: Boolean
         var pointerEmulation: PointerEmulation
         /** Input-toolbar position as fractions of the available range. */
         var inputToolbarX: Float
@@ -113,6 +116,12 @@ object Settings {
             get() = prefs.getBoolean(KEY_XWAYLAND, true)
             set(value) {
                 prefs.edit { putBoolean(KEY_XWAYLAND, value) }
+            }
+
+        override var audioOutput: Boolean
+            get() = prefs.getBoolean(KEY_AUDIO_OUTPUT, true)
+            set(value) {
+                prefs.edit { putBoolean(KEY_AUDIO_OUTPUT, value) }
             }
 
         override var pointerEmulation: PointerEmulation
@@ -192,6 +201,7 @@ object Settings {
         @Volatile override var terminalScale: Float = DEFAULT_TERMINAL_SCALE
             set(value) { field = snapTerminalScale(value) }
         @Volatile override var xwayland: Boolean = true
+        @Volatile override var audioOutput: Boolean = true
         @Volatile override var pointerEmulation: PointerEmulation = PointerEmulation.DEFAULT
         @Volatile override var inputToolbarX: Float = DEFAULT_INPUT_TOOLBAR_X
         @Volatile override var inputToolbarY: Float = DEFAULT_INPUT_TOOLBAR_Y
@@ -274,6 +284,10 @@ object Settings {
     var xwayland: Boolean
         get() = requireStore().xwayland
         set(value) { requireStore().xwayland = value }
+
+    var audioOutput: Boolean
+        get() = requireStore().audioOutput
+        set(value) { requireStore().audioOutput = value }
 
     /** What touch does to `wl_pointer` (notes/input.md "Pointer emulation"). */
     var pointerEmulation: PointerEmulation

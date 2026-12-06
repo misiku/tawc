@@ -106,7 +106,7 @@ import java.io.OutputStream
  */
 class InstallationService : Service() {
 
-    enum class JobKind { INSTALL, UNINSTALL, EXPORT, IMPORT, CONVERT }
+    enum class JobKind { INSTALL, UNINSTALL, EXPORT, IMPORT, CONVERT, AUDIO_SETUP }
 
     /**
      * Where an export writes / an import reads: a SAF document (the
@@ -208,6 +208,7 @@ class InstallationService : Service() {
             ACTION_EXPORT -> "export:$rawId"
             ACTION_IMPORT -> "import:$rawId"
             ACTION_CONVERT -> "convert:$rawId"
+            ACTION_AUDIO_SETUP -> "audio:$rawId"
             else -> "tawc:installation"
         }
         val anchorTitle = when (intent?.action) {
@@ -216,6 +217,7 @@ class InstallationService : Service() {
             ACTION_EXPORT -> getString(R.string.operation_title_export, rawId)
             ACTION_IMPORT -> getString(R.string.operation_title_import, rawId)
             ACTION_CONVERT -> getString(R.string.operation_title_convert, rawId)
+            ACTION_AUDIO_SETUP -> getString(R.string.operation_title_audio, rawId)
             else -> getString(R.string.app_name)
         }
         val (notifId, notif) = OperationsNotificationCenter.placeholderForegroundFor(
@@ -240,6 +242,7 @@ class InstallationService : Service() {
             )
             ACTION_IMPORT -> startImport(rawId, intent.getStringExtra(EXTRA_LABEL), archiveIo(intent))
             ACTION_CONVERT -> startConvert(rawId, intent.getStringExtra(EXTRA_TARGET_METHOD))
+            ACTION_AUDIO_SETUP -> startAudioSetup(rawId)
             else -> {
                 Log.w(TAG, "InstallationService started without a known action")
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -665,6 +668,109 @@ class InstallationService : Service() {
         currentJob = JobState(job, id, JobKind.CONVERT, op)
     }
 
+    /**
+     * One-click install of the PulseAudio guest stack for an existing
+     * READY slot (notes/audio.md). Never changes [Installation.State]:
+     * the slot stays READY, and a failure only leaves audio missing.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun startAudioSetup(id: String) {
+        val store = InstallationStore(applicationContext)
+        val inst = if (Installation.isValidId(id)) store.load(id) else null
+        val distro = inst?.let { DistroRegistry.forInstallation(it) }
+        val reason = when {
+            !Installation.isValidId(id) -> getString(R.string.install_reject_invalid_id)
+            currentJob?.job?.isActive == true -> getString(R.string.install_reject_job_running)
+            inst == null -> getString(R.string.audio_reject_missing)
+            inst.state != Installation.State.READY ->
+                getString(R.string.audio_reject_state, inst.state.name.lowercase())
+            DistroBusy.isBusy(id) -> getString(R.string.audio_reject_busy)
+            distro == null || distro.audioPackages.isEmpty() ->
+                getString(R.string.audio_reject_unsupported)
+            InstallationMethod.forKey(applicationContext, inst.method) == null ->
+                getString(R.string.audio_reject_method)
+            else -> null
+        }
+        if (reason != null) {
+            rejectAsTransientOp(
+                "audio:$id",
+                getString(R.string.operation_title_audio, id),
+                getString(R.string.operation_what_audio, id),
+                reason,
+            )
+            return
+        }
+
+        requireNotNull(inst)
+        requireNotNull(distro)
+        val method = requireNotNull(InstallationMethod.forKey(applicationContext, inst.method))
+        DistroBusy.mark(id, "installing audio")
+
+        _log.resetReplayCache()
+        lastLoggedStage = null
+        val op = MutableOperation(
+            id = "audio:$id",
+            title = getString(R.string.operation_title_audio, id),
+            log = _log,
+            cancelConfirmation = null,
+            cancelHandler = { cancelAudioSetup(id) },
+        )
+        OperationsRegistry.register(op)
+        val (notifId, notif) = OperationsNotificationCenter.fgsAnchorFor(op.id)
+        startDataSyncForeground(notifId, notif)
+        val job = scope.launch {
+            try {
+                runInterruptible(Dispatchers.IO) {
+                    publishProgress(InstallProgress(
+                        InstallStage.PKG_INSTALL,
+                        getString(R.string.audio_progress_installing),
+                    ))
+                    DistroBusy.bypassing {
+                        distro.installAudioPackages(
+                            method,
+                            store.rootfsDir(id).absolutePath,
+                            ::appendLog,
+                        )
+                    }
+                }
+                publishProgress(InstallProgress(
+                    InstallStage.DONE,
+                    getString(R.string.audio_progress_done),
+                ))
+            } catch (t: Throwable) {
+                handleAudioSetupThrow(id, t)
+            } finally {
+                DistroBusy.clear(id)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                clearCurrentJob(id)
+            }
+        }
+        currentJob = JobState(job, id, JobKind.AUDIO_SETUP, op)
+    }
+
+    fun cancelAudioSetup(id: String) {
+        val state = currentJob
+        if (state == null || !state.job.isActive || state.id != id || state.kind != JobKind.AUDIO_SETUP) {
+            appendLog("[cancel] no audio setup for '$id' to cancel")
+            return
+        }
+        appendLog("[cancel] cancelling audio setup of '$id'")
+        userCancelledId = id
+        state.job.cancel(CancellationException("cancelled by user"))
+    }
+
+    private fun handleAudioSetupThrow(id: String, t: Throwable) {
+        val msg = when {
+            userCancelledId == id -> getString(R.string.operation_status_audio_cancelled)
+            timedOutId == id -> getString(R.string.operation_status_audio_timed_out)
+            else -> getString(R.string.operation_status_audio_failed, firstLine(t.message))
+        }
+        if (userCancelledId == id) Log.w(TAG, "audio setup cancelled")
+        else Log.e(TAG, "audio setup failed", t)
+        appendLog("FAILED: ${t.message}")
+        publishProgress(InstallProgress(InstallStage.FAILED, msg, errorMessage = t.message))
+    }
+
     /** Cancel the in-flight conversion of [id]. Pre-flip, the source
      *  method is untouched; post-flip only cleanup is skipped. */
     fun cancelConvert(id: String) {
@@ -936,6 +1042,7 @@ class InstallationService : Service() {
             JobKind.UNINSTALL -> { cancelUninstall(id); JobKind.UNINSTALL }
             JobKind.EXPORT -> { cancelExport(id); JobKind.EXPORT }
             JobKind.CONVERT -> { cancelConvert(id); JobKind.CONVERT }
+            JobKind.AUDIO_SETUP -> { cancelAudioSetup(id); JobKind.AUDIO_SETUP }
         }
     }
 
@@ -1305,6 +1412,7 @@ class InstallationService : Service() {
         const val ACTION_EXPORT = "me.phie.tawc.install.SERVICE_EXPORT"
         const val ACTION_IMPORT = "me.phie.tawc.install.SERVICE_IMPORT"
         const val ACTION_CONVERT = "me.phie.tawc.install.SERVICE_CONVERT"
+        const val ACTION_AUDIO_SETUP = "me.phie.tawc.install.SERVICE_AUDIO_SETUP"
         const val EXTRA_ID = "id"
         const val EXTRA_METHOD = "method"
         const val EXTRA_DISTRO = "distro"
@@ -1382,6 +1490,13 @@ class InstallationService : Service() {
                 .setAction(ACTION_CONVERT)
                 .putExtra(EXTRA_ID, id)
                 .putExtra(EXTRA_TARGET_METHOD, targetMethod)
+            context.startForegroundService(i)
+        }
+
+        fun startAudioSetup(context: Context, id: String) {
+            val i = Intent(context, InstallationService::class.java)
+                .setAction(ACTION_AUDIO_SETUP)
+                .putExtra(EXTRA_ID, id)
             context.startForegroundService(i)
         }
 

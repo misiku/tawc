@@ -105,6 +105,16 @@ one.
   `sockaddr_nl` and reports one from `getsockname()`. Consumers see zero
   devices and no hotplug events — truthful for an app uid. Covered by
   `test_prodenv_uevent_socket_stub` and a hosted test.
+- **Fake-root `SCM_CREDENTIALS` are stripped from `sendmsg`.**
+  libpulse builds its auth cmsg from `getuid()/getgid()`, i.e. 0/0
+  under the fake root; the kernel rejects an explicit uid that does not
+  match the sender (`EPERM`) and the Pulse connection dies right after
+  authentication. `strip_credentials` (syscalls_socket.c) removes only
+  that cmsg and preserves `SCM_RIGHTS` and every other control message;
+  `auth-anonymous` does not need it and `SO_PASSCRED` still supplies the
+  real app credentials. Unlike a missing syscall this is a silent
+  protocol-level divergence, so keep it in mind for any other daemon
+  that sends explicit credentials.
 - **NETLINK_ROUTE is emulated where Android denies it** (rtnl_emu.c).
   Apps get EACCES for rtnetlink `bind()` and `RTM_GETLINK`, which broke
   `getifaddrs()`/`if_nameindex()`, Go's `net.Interfaces`, Chromium and

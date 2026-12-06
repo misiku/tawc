@@ -538,6 +538,36 @@ PACMAN_EOF
      * so the cache never accumulates. No explicit `rm` here, and no
      * `pacman -Scc` (which is a no-op under `--noconfirm`).
      */
+    /** PulseAudio + ALSA bridge; notes/audio.md. */
+    val AUDIO_PACKAGES: List<String> = listOf("pulseaudio", "pulseaudio-alsa")
+
+    /**
+     * Install the PulseAudio stack. `pipewire-pulse` and `pipewire-alsa`
+     * compete with the Pulse server/ALSA plugin and are removed first
+     * (`-Rdd` ignores dependency checks, matching the bootstrap's
+     * cruft removal); an absent package is fine.
+     */
+    fun installAudioPackages(
+        method: InstallationMethod,
+        rootfs: String,
+        packages: List<String>,
+        log: (String) -> Unit,
+    ) {
+        val res = method.runInside(
+            rootfs,
+            """
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            set -e
+            pacman -Rdd --noconfirm pipewire-pulse pipewire-alsa pipewire-audio 2>/dev/null || true
+            pacman -Syu --needed --noconfirm ${packages.joinToString(" ")}
+            """.trimIndent(),
+            onLine = { log("pacman: $it") },
+        )
+        if (!res.ok) {
+            throw IOException("pulseaudio install failed (exit=${res.exitCode})")
+        }
+    }
+
     fun installBasePackages(
         method: InstallationMethod,
         rootfs: String,

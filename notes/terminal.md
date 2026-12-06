@@ -157,6 +157,10 @@ start, a distro switch or a finished install. One `TerminalView`
 `updateSize()`s, so background tabs keep a stale pty size until
 selected).
 
+Opening a terminal also starts the distro's PulseAudio stack in the
+background (`GuestAudio.ensureStartedAsync`), so the first `paplay` or
+GUI audio client does not race the daemon. See [audio.md](audio.md).
+
 A terminal exists only once something opened it — the FAB or `+` (a
 shell), TAWC Term, Update packages, a `Terminal=true` entry or a pinned
 shortcut — and stays a tab until it exits or is closed. Opening a tab selects it; selecting a terminal

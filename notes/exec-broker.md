@@ -354,7 +354,13 @@ at its definition.
 | `app-info` | InputActions | Prints `nativeLibraryDir=<path>` — where the APK's jniLibs landed on this device. The tawcroot prod-env tests exec `libtawcroot.so` from there (the one app-readable location `untrusted_app` may execve). kv lines, extensible. |
 | `host-sh` (`script`) | InputActions | Runs `script` through `Sh.run` — the host-side shell path install `runOutside` scripts take — streaming output; exit code is the script's. Unlike ARGV-form `sh -c`, this covers the environment `Sh` sets up (writable `TMPDIR` for mksh heredocs). |
 | `compositor-hold` (`hold=on\|off`) | SessionActions | Pin the compositor running with no clients; `on` also starts it and waits until it answers. The integration suite runs pinned (notes/testing.md). |
-| `session-state` | SessionActions | One line per held session reason: `terminal <id>`, `command <label>`, `compositor <windows>`. |
+| `session-state` | SessionActions | One line per held session reason: `terminal <id>`, `command <label>`, `compositor <windows>`, `audio <id>`. |
+| `audio-start` (`id`, optional `bridge=false`, optional `cmd`) | AudioActions | Start the distro's PulseAudio stack and wait for it; `cmd` overrides the supervisor for diagnostics. |
+| `audio-stop` (`id`) | AudioActions | Stop the daemon, reader and FIFO. |
+| `audio-status` (optional `id`) | AudioActions | One `key=value` line per distro (state, bytes, frames, underruns, queued_ms, dropped, pid/pgid). |
+| `audio-set-enabled` (`enabled`) | AudioActions | Toggle `Settings.audioOutput`; stopping tears the stack down. |
+| `audio-bridge-start` / `audio-bridge-stop` (`id`) | AudioActions | Start/stop only the Android FIFO reader, without the guest daemon. |
+| `guest-run` (`id`, `cmd`) | AudioActions | Run one guest command through the production `UserRootfsSession` path (used to isolate spawn/lifecycle issues). |
 | `home-tab` (`tab` ∈ apps\|new\|<n>, optional `installId`) | HomeActions | Show that install's (or the open distro's) home on the apps tab, a new terminal tab, or terminal tab n, in a live `MainActivity` (selecting a terminal pops the IME, as in the UI). Fails for a missing tab. Waits up to 3 s for a just-started `MainActivity`. |
 | `terminal-state` (optional `installId`, default the open distro) | HomeActions | Print `tabs:<n> selected:<apps\|i\|none>`: live terminal tabs, and the home's selection (`none` when that install's home isn't showing) (notes/terminal.md "Lifecycle"). |
 | `session-exit` | SessionActions | What the session notification's Exit does: kill everything in every rootfs. |

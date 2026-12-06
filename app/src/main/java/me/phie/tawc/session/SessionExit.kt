@@ -2,6 +2,8 @@ package me.phie.tawc.session
 
 import android.content.Context
 import android.util.Log
+import me.phie.tawc.audio.AudioBridge
+import me.phie.tawc.audio.GuestAudio
 import me.phie.tawc.compositor.CompositorService
 import me.phie.tawc.install.ChrootMethod
 import me.phie.tawc.install.Installation
@@ -35,6 +37,14 @@ internal object SessionExit {
         // starts right after Exit must not be caught by a later pass.
         val acquisitions = SessionHolds.acquisitions
         thread(name = "tawc-session-exit", isDaemon = true) {
+            // Stop guest daemons and readers before the generic kill
+            // pass: this releases their holds and endpoints cleanly.
+            try {
+                GuestAudio.stopAll()
+            } catch (t: Throwable) {
+                Log.w(TAG, "exit: audio stop failed", t)
+            }
+            AudioBridge.stopAll()
             val store = InstallationStore(app)
             for (install in store.list()) {
                 // An installer's processes are not ours to kill.
@@ -58,5 +68,6 @@ internal object SessionExit {
     private fun hasLiveInstallOp(id: String): Boolean =
         OperationsRegistry.get("install:$id") != null ||
             OperationsRegistry.get("import:$id") != null ||
-            OperationsRegistry.get("uninstall:$id") != null
+            OperationsRegistry.get("uninstall:$id") != null ||
+            OperationsRegistry.get("audio:$id") != null
 }

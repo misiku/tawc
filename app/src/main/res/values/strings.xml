@@ -55,6 +55,7 @@
     <string name="settings_compatibility">Compatibility</string>
     <string name="settings_tint_buffers_by_type">Tint buffers based on type</string>
     <string name="settings_xwayland">Xwayland</string>
+    <string name="settings_audio_output">Audio output (PulseAudio)</string>
     <string name="settings_pointer_emulation">Pointer emulation</string>
     <string name="pointer_emulation_none">None</string>
     <string name="pointer_emulation_none_detail">Apps see touch (makes GTK3 unhappy)</string>
@@ -275,6 +276,7 @@
     <string name="install_progress_configuring_chroot">Configuring chroot&#8230;</string>
     <string name="install_progress_initializing_package_manager">Initializing package manager&#8230;</string>
     <string name="install_progress_installing_base_packages">Installing base packages&#8230;</string>
+    <string name="install_progress_installing_audio">Installing audio support&#8230;</string>
     <string name="install_progress_installed">Installed</string>
     <string name="install_progress_nothing_to_delete">Nothing to delete</string>
     <string name="install_progress_unmounting_chroot">Unmounting chroot&#8230;</string>
@@ -324,6 +326,19 @@
     <string name="convert_reject_packages">The packages bootstrap flavor cannot be converted to proot.</string>
     <string name="convert_reject_missing_target">No target method was given.</string>
     <string name="convert_reject_missing">Installation not found.</string>
+    <string name="operation_title_audio">Install audio support for %1$s</string>
+    <string name="operation_what_audio">install audio support for &#8217;%1$s&#8217;</string>
+    <string name="operation_status_audio_cancelled">Audio setup cancelled; the container is unchanged.</string>
+    <string name="operation_status_audio_timed_out">Audio setup stopped: Android&#8217;s time limit for background work was reached.</string>
+    <string name="operation_status_audio_failed">Audio setup failed: %1$s</string>
+    <string name="audio_progress_installing">Installing PulseAudio&#8230;</string>
+    <string name="audio_progress_done">Audio support installed.</string>
+    <string name="audio_reject_unsupported">This distro has no audio support.</string>
+    <string name="audio_reject_missing">Installation not found.</string>
+    <string name="audio_reject_state">Only READY installations can get audio support (currently %1$s).</string>
+    <string name="audio_reject_busy">This distro is busy with another operation.</string>
+    <string name="audio_reject_method">The install method is not enabled in this build.</string>
+    <string name="action_install_audio">Install audio support</string>
     <string name="operation_title_convert">Switch method of %1$s</string>
     <string name="operation_what_convert">switch the method of &#8217;%1$s&#8217;</string>
     <string name="operation_status_convert_cancelled">Conversion cancelled; the previous method is still active.</string>
@@ -398,6 +413,7 @@
         <item quantity="other">%1$d programs</item>
     </plurals>
     <string name="session_remote">remote access</string>
+    <string name="session_audio">audio</string>
     <plurals name="session_remote_clients">
         <item quantity="one">%1$d client</item>
         <item quantity="other">%1$d clients</item>

@@ -12,6 +12,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import me.phie.tawc.audio.GuestAudio
 import me.phie.tawc.compositor.NativeBridge
 import me.phie.tawc.install.AllFilesAccess
 import me.phie.tawc.install.Installation
@@ -217,6 +218,23 @@ class SettingsActivity : AppCompatActivity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(buildXwaylandCheckbox(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(buildAudioCheckbox(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+    }
+
+    private fun buildAudioCheckbox(): android.view.View {
+        val cardPad = (12 * resources.displayMetrics.density).toInt()
+        return CheckBox(this).apply {
+            text = getString(R.string.settings_audio_output)
+            textSize = 15f
+            isChecked = Settings.audioOutput
+            setPadding(0, cardPad / 2, 0, cardPad / 2)
+            setOnCheckedChangeListener { _, checked ->
+                Settings.audioOutput = checked
+                if (!checked) {
+                    Thread({ GuestAudio.stopAll() }, "tawc-audio-off").start()
+                }
+            }
         }
     }
 

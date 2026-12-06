@@ -96,6 +96,11 @@ internal sealed class DebianSid(
     final override fun installBasePackages(method: InstallationMethod, rootfs: String, log: (String) -> Unit) =
         AptCommon.installBasePackages(method, rootfs, basePackages, log)
 
+    final override val audioPackages: List<String> = AptCommon.AUDIO_PACKAGES
+
+    final override fun installAudioPackages(method: InstallationMethod, rootfs: String, log: (String) -> Unit) =
+        AptCommon.installAudioPackages(method, rootfs, audioPackages, log)
+
     final override val upgradeCommand: String = AptCommon.UPGRADE_COMMAND
 
     companion object {

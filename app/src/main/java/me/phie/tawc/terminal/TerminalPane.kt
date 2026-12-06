@@ -28,8 +28,10 @@ import com.termux.view.TerminalViewClient
 import me.phie.tawc.R
 import me.phie.tawc.GraphicsBackend
 import me.phie.tawc.Settings
+import me.phie.tawc.audio.GuestAudio
 import me.phie.tawc.compositor.CompositorService
 import me.phie.tawc.install.InstallationStore
+import me.phie.tawc.install.InstallationMethod
 import me.phie.tawc.install.PtyCapableMethod
 import java.io.File
 import java.io.IOException
@@ -207,6 +209,16 @@ internal class TerminalPane(
         // GUI programs typed into the shell start the compositor by
         // connecting; its sockets must be listening first.
         CompositorService.ensureActivation(activity)
+        // Bring the distro's PulseAudio stack up while the user is
+        // reading the prompt, so the first paplay/paplay-style client
+        // isn't racing the daemon.
+        (method as? InstallationMethod)?.let {
+            GuestAudio.ensureStartedAsync(
+                activity,
+                it,
+                store.rootfsDir(distroId).absolutePath,
+            )
+        }
         val exec = try {
             method.ptyShellExec(
                 store.rootfsDir(distroId).absolutePath,

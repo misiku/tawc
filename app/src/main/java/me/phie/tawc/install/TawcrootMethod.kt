@@ -1,6 +1,7 @@
 package me.phie.tawc.install
 
 import android.content.Context
+import android.system.Os
 import me.phie.tawc.AppPaths
 import me.phie.tawc.GraphicsBackend
 import me.phie.tawc.Settings
@@ -268,6 +269,17 @@ class TawcrootMethod(context: Context) : InstallationMethod, PtyCapableMethod {
         }
         File(tawcShare).mkdirs()
         File("$tawcShare/xtmp/.X11-unix").mkdirs()
+        // PulseAudio (and libpulse clients) open /dev/shm directly.
+        // tawcroot's SIGSYS shm emulation covers shm_open but not the
+        // directory probes libpulse does, and the host /dev/shm is
+        // SELinux-denied to the app. Bind an app-owned 01777 directory
+        // over /dev/shm instead. notes/audio.md.
+        val devShm = File(rootfs, "dev/shm")
+        devShm.mkdirs()
+        try {
+            Os.chmod(devShm.absolutePath, 0x3FF) // 01777
+        } catch (_: Exception) {
+        }
         val tmpdir = "$rootfs/tmp"
         File(tmpdir).mkdirs()
         return tmpdir
@@ -304,7 +316,7 @@ class TawcrootMethod(context: Context) : InstallationMethod, PtyCapableMethod {
         add(tawcrootBin)
         if (newSession) add("-s")
         addAll(listOf("-r", rootfs))
-        for (spec in bindSpecs(assetBinds, externalBinds, andoHostDir)) {
+        for (spec in bindSpecs(rootfs, assetBinds, externalBinds, andoHostDir)) {
             addAll(listOf("-b", spec.arg()))
         }
         add("--")
@@ -441,11 +453,19 @@ class TawcrootMethod(context: Context) : InstallationMethod, PtyCapableMethod {
     }
 
     private fun bindSpecs(
+        rootfs: String,
         assetBinds: List<BindSpec>,
         externalBinds: List<ExternalBind>,
         andoHostDir: String?,
     ): List<BindSpec> =
-        bindSpecs(tawcShare, LIBHYBRIS_BIND_DIRS, assetBinds, externalBinds, andoHostDir)
+        bindSpecs(
+            tawcShare,
+            LIBHYBRIS_BIND_DIRS,
+            assetBinds,
+            externalBinds,
+            andoHostDir,
+            File(rootfs, "dev/shm").absolutePath,
+        )
 
     companion object {
         const val KEY = "tawcroot"
@@ -476,10 +496,11 @@ class TawcrootMethod(context: Context) : InstallationMethod, PtyCapableMethod {
 
         /** The full bind list, in declared order.
          *
-         * Order: /dev → /proc → /sys → libhybris dirs → app asset dirs
-         * → TAWC share → ando → X11 → external.
-         * No `/dev/shm` bind: tawcroot's SIGSYS handler emulates POSIX
-         * shm in-process via memfd_create (`tawcroot/src/shm.c`).
+         * Order: /dev → /dev/shm (app-owned) → /proc → /sys → libhybris
+         * dirs → app asset dirs → TAWC share → ando → X11 → external.
+         * The `/dev/shm` bind is needed by PulseAudio/libpulse, which
+         * opens the directory directly; tawcroot's SIGSYS handler still
+         * covers `shm_open` via memfd (`tawcroot/src/shm.c`).
          *
          * The libhybris system-partition binds are read-only: they are
          * pure dlopen sources, host-RO on real Android, so `:ro` turns
@@ -517,8 +538,13 @@ class TawcrootMethod(context: Context) : InstallationMethod, PtyCapableMethod {
             assetBinds: List<BindSpec>,
             externalBinds: List<ExternalBind>,
             andoHostDir: String?,
+            shmDir: String? = null,
         ): List<BindSpec> = buildList {
             add(BindSpec("/dev", "/dev"))
+            // App-owned /dev/shm for PulseAudio/libpulse; must follow
+            // the /dev bind so the longer path wins. null keeps the old
+            // memfd-only layout for unit tests / non-audio callers.
+            if (shmDir != null) add(BindSpec(shmDir, "/dev/shm"))
             add(BindSpec("/proc", "/proc"))
             add(BindSpec("/sys", "/sys"))
             for (dir in libhybrisDirs) add(BindSpec(dir, dir, ro = true))

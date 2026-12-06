@@ -156,6 +156,28 @@ interface Distro {
     val basePackages: List<String>
 
     /**
+     * Guest audio packages for this distro family's PulseAudio stack
+     * (notes/audio.md). Empty = audio unsupported; the installer skips
+     * [installAudioPackages] and the UI hides the setup action.
+     */
+    val audioPackages: List<String>
+        get() = emptyList()
+
+    /**
+     * Install [audioPackages] into an existing rootfs (new install or
+     * the one-click setup action). Implementations may remove a
+     * competing PipeWire Pulse server first. Runs via
+     * [InstallationMethod.runInside].
+     */
+    fun installAudioPackages(
+        method: InstallationMethod,
+        rootfs: String,
+        log: (String) -> Unit,
+    ) {
+        throw IOException("audio is not supported for $key")
+    }
+
+    /**
      * Write `/etc` configuration into the freshly-extracted [rootfs]:
      * DNS, package-manager config, mirrorlist, profile.d. Runs via
      * [method].runOutside (which is `su` for chroot installs and a

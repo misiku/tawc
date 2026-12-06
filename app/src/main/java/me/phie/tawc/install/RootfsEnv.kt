@@ -85,6 +85,13 @@ internal object RootfsEnv {
         // symlink needed.
         put("WAYLAND_DISPLAY", "/usr/share/tawc/wayland-0")
         put("XDG_RUNTIME_DIR", "/tmp")
+        // Guest audio (notes/audio.md): a private PulseAudio socket
+        // under /tmp, created by the per-distro pulseaudio supervisor.
+        // PULSE_SERVER is what libpulse clients (Firefox, mpv, SDL…)
+        // actually read; PULSE_RUNTIME_PATH keeps pactl/pulse tools on
+        // the same directory.
+        put("PULSE_SERVER", "unix:/tmp/tawc-runtime/pulse/native")
+        put("PULSE_RUNTIME_PATH", "/tmp/tawc-runtime/pulse")
         when (backend) {
             GraphicsBackend.LIBHYBRIS -> {
                 // libhybris is laid down by [TawcInstaller] /

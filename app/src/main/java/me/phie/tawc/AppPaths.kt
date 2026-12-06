@@ -23,6 +23,14 @@ data class AppPaths(
     val waylandSocket: File get() = File(shareDir, "wayland-0")
     val kumquatSocket: File get() = File(shareDir, "kumquat-gpu-0")
 
+    /** Guest audio endpoint; PulseAudio's `module-pipe-sink` writes
+     *  s16le/48 kHz/stereo here (notes/audio.md). */
+    fun audioOut(id: String): File = File(shareDir, "audio-out-$id")
+
+    /** Stale endpoints left by a killed app process. */
+    fun audioOutEndpoints(): List<File> =
+        shareDir.listFiles { f -> f.name.startsWith("audio-out-") }?.toList().orEmpty()
+
     /** Legacy single shared ando socket node (pre per-distro ando,
      *  notes/ando.md). No longer bound; app startup unlinks any stale
      *  node left by an older version. */

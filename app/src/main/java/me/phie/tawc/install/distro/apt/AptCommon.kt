@@ -157,6 +157,41 @@ internal object AptCommon {
         }
     }
 
+    /** PulseAudio + ALSA bridge + the paplay/pactl tools; notes/audio.md. */
+    val AUDIO_PACKAGES: List<String> = listOf(
+        "pulseaudio",
+        "pulseaudio-utils",
+        "libasound2-plugins",
+    )
+
+    /**
+     * Install PulseAudio. `pipewire-pulse`/`pipewire-alsa` conflict with
+     * the Pulse server and ALSA plugin; apt removes them on the install
+     * transaction. Absent packages are harmless.
+     */
+    fun installAudioPackages(
+        method: InstallationMethod,
+        rootfs: String,
+        packages: List<String>,
+        log: (String) -> Unit,
+    ) {
+        val res = method.runInside(
+            rootfs,
+            """
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update || true
+            apt-get -y install --no-install-recommends ${packages.joinToString(" ")}
+            apt-get clean
+            rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb
+            """.trimIndent(),
+            onLine = filteringLog(log),
+        )
+        if (!res.ok) {
+            throw IOException("pulseaudio install failed (exit=${res.exitCode})")
+        }
+    }
+
     fun installBasePackages(
         method: InstallationMethod,
         rootfs: String,

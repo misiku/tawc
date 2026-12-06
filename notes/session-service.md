@@ -24,6 +24,7 @@ reports. The registry itself never touches Android (JVM-unit-tested);
 | `Command(label)` | around the process in `UserRootfsSession.startInside` (launcher headless launch, `RunCommandOp`, broker `RUNINSIDE`) | a waiter thread on process exit |
 | `Compositor(windowCount)` | `CompositorService`, when `nativeStartCompositor` spawned a thread | `onCompositorStopped` |
 | `Remote(distroId, clients)` | `RemoteSession.start` (remote access, [remote-access.md](remote-access.md)); client count updated from the agent's status | the agent ending (Stop, TTL, failure, Exit, uninstall) |
+| `Audio(distroId)` | `GuestAudio` when the distro's PulseAudio daemon starts, via `UserRootfsSession` ([audio.md](audio.md)) | daemon exit, `audio-stop`, audio disabled, Exit |
 | `Stray(count)` | never acquired; service-internal | — |
 
 Terminal holds live in `TerminalSessions`, not the pane — sessions

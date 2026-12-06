@@ -773,6 +773,23 @@ rootfs has the same uid as the bind src files). Limiting the bind to
 `<appData>/share/` keeps the cross-rootfs writable surface scoped to
 "things the compositor explicitly publishes for clients."
 
+## Audio
+
+Each distro's PulseAudio stack is installed by `Distro.audioPackages`
+after the base package set (Arch: `pulseaudio pulseaudio-alsa`;
+Debian: `pulseaudio pulseaudio-utils libasound2-plugins`). A failure
+there is logged but does not fail the install; READY slots get a
+one-click **Install audio support** action (`AUDIO_SETUP` in
+`InstallationService`). `module-pipe-sink` creates `/usr/share/tawc/audio-out-<id>`
+inside the shared bind, and the Kotlin bridge opens it; see
+[audio.md](audio.md).
+
+tawcroot additionally creates `<rootfs>/dev/shm` (01777) and binds it
+over `/dev/shm` for every spawn. proot's existing app-private
+`proot-dev-shm` bind already covers it. tawcroot's `sendmsg` handler
+also strips `SCM_CREDENTIALS` (the fake-root uid is rejected by the
+kernel); both are required for libpulse.
+
 ## Copy vs bind
 
 App-shipped files inside the rootfs split two ways:

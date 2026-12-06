@@ -2,6 +2,7 @@ package me.phie.tawc.install
 
 import android.content.Context
 import me.phie.tawc.GraphicsBackend
+import me.phie.tawc.audio.GuestAudio
 import me.phie.tawc.compositor.CompositorService
 import me.phie.tawc.session.Reason
 import me.phie.tawc.session.SessionHolds
@@ -20,12 +21,18 @@ internal object UserRootfsSession {
         rootfs: String,
         command: String?,
         graphics: GraphicsBackend? = null,
+        label: String? = null,
+        reason: Reason? = null,
     ): Process {
         // Nothing starts the compositor here: its sockets always accept,
         // and the first connection starts it.
         CompositorService.ensureActivation(context)
+        // First user command in a distro also brings up its PulseAudio
+        // stack (async; the daemon may still be starting when the
+        // command itself runs, which Pulse clients retry).
+        GuestAudio.ensureStartedAsync(context, method, rootfs)
         // The hold follows the process, so no caller has to cooperate.
-        val hold = SessionHolds.acquire(Reason.Command(commandLabel(command)))
+        val hold = SessionHolds.acquire(reason ?: Reason.Command(label ?: commandLabel(command)))
         val proc = try {
             method.startInside(rootfs, command, graphics)
         } catch (t: Throwable) {

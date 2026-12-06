@@ -50,8 +50,14 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <ucontext.h>
+
+#ifndef SCM_CREDENTIALS
+#define SCM_CREDENTIALS 2
+#endif
 
 #include "dispatch.h"
 #include "errno_neg.h"
@@ -572,6 +578,64 @@ struct tawc_msghdr {
  * msg_name. Copy the msghdr, translate msg_name into a stack-local
  * sockaddr, repoint, and re-issue. Same connectionless-client failure
  * mode as sendto. */
+/*
+ * Drop SCM_CREDENTIALS from a guest sendmsg control buffer.
+ *
+ * libpulse sends its auth packet with SCM_CREDENTIALS built from the
+ * guest's getuid()/getgid(), i.e. 0/0 under the fake root. The kernel
+ * validates explicit credentials against the sender's real/effective
+ * ids and rejects uid 0 with EPERM, killing the connection before the
+ * server ever sees a command (PulseAudio's `auth-anonymous` does not
+ * need the cmsg; SO_PASSCRED still supplies the socket's real creds).
+ *
+ * SCM_RIGHTS and every other control message are preserved; only the
+ * credentials record is removed. Returns 0 and fills [out], or -1 when
+ * the control buffer is too large to copy (caller falls back to the
+ * original msghdr).
+ */
+static int strip_credentials(const struct tawc_msghdr *in,
+			     struct tawc_msghdr *out,
+			     void *cbuf, size_t cbuf_size)
+{
+	*out = *in;
+	if (!in->msg_control || in->msg_controllen == 0) return 0;
+	if (in->msg_controllen > 256) return -1;
+	uint8_t tmp[256];
+	if (tawc_copy_from_guest(tmp, in->msg_controllen,
+				 (const void *)(uintptr_t)in->msg_control) < 0)
+		return -1;
+
+	size_t outlen = 0;
+	size_t off = 0;
+	while (off + sizeof(struct cmsghdr) <= in->msg_controllen) {
+		struct cmsghdr *c = (struct cmsghdr *)(tmp + off);
+		if (c->cmsg_len < sizeof *c ||
+		    off + c->cmsg_len > in->msg_controllen)
+			break;
+		/* Bionic's CMSG_NXTHDR calls __cmsg_nxthdr, which the
+		 * freestanding tawcroot link does not provide. The kernel
+		 * aligns every cmsg to 8 bytes on aarch64; step manually. */
+		size_t space = (c->cmsg_len + 7u) & ~(size_t)7u;
+		off += space;
+		if (c->cmsg_level == SOL_SOCKET &&
+		    c->cmsg_type == SCM_CREDENTIALS)
+			continue;
+		if (outlen + space > cbuf_size) return -1;
+		memcpy((uint8_t *)cbuf + outlen, c, c->cmsg_len);
+		memset((uint8_t *)cbuf + outlen + c->cmsg_len, 0,
+		       space - c->cmsg_len);
+		outlen += space;
+	}
+	if (outlen == 0) {
+		out->msg_control = 0;
+		out->msg_controllen = 0;
+	} else {
+		out->msg_control = (uint64_t)(uintptr_t)cbuf;
+		out->msg_controllen = outlen;
+	}
+	return 0;
+}
+
 static long sendmsg_native(const tawcroot_syscall_args *args)
 {
 	const void *gmsg = (const void *)(uintptr_t)args->b;
@@ -582,27 +646,38 @@ static long sendmsg_native(const tawcroot_syscall_args *args)
 	struct tawc_msghdr mh;
 	long e = tawc_copy_from_guest(&mh, sizeof mh, gmsg);
 	if (e < 0) return TAWC_EFAULT;
-	if (mh.msg_name == 0 || mh.msg_namelen == 0) {
-		return TAWC_RAW(TAWC_SYS_sendmsg, args->a, args->b, args->c,
+
+	/* The guest's fake-root ids must not travel as SCM_CREDENTIALS;
+	 * keep every other cmsg (notably SCM_RIGHTS). */
+	struct tawc_msghdr filtered;
+	char cbuf[256];
+	const struct tawc_msghdr *use = &mh;
+	if (strip_credentials(&mh, &filtered, cbuf, sizeof cbuf) == 0)
+		use = &filtered;
+
+	if (use->msg_name == 0 || use->msg_namelen == 0) {
+		return TAWC_RAW(TAWC_SYS_sendmsg, args->a, (long)use, args->c,
 				0, 0, 0);
 	}
 	struct tawc_sockaddr_un un_out;
 	long new_addrlen;
 	int close_fd;
 	long t = translate_unix_sockaddr(
-		(const void *)(uintptr_t)mh.msg_name, (long)(int)mh.msg_namelen,
+		(const void *)(uintptr_t)use->msg_name,
+		(long)(int)use->msg_namelen,
 		&un_out, &new_addrlen, 0, &close_fd);
 	if (t < 0) return t;
 	if (t == 0) {
-		return TAWC_RAW(TAWC_SYS_sendmsg, args->a, args->b, args->c,
+		return TAWC_RAW(TAWC_SYS_sendmsg, args->a, (long)use, args->c,
 				0, 0, 0);
 	}
 	/* Repoint a COPY of the msghdr at our translated sockaddr; the
 	 * guest's msghdr stays untouched. */
-	mh.msg_name = (uint64_t)(uintptr_t)&un_out;
-	mh.msg_namelen = (uint32_t)new_addrlen;
-	long rv = TAWC_RAW(TAWC_SYS_sendmsg, args->a, (long)&mh, args->c,
-			   0, 0, 0);
+	filtered = *use;
+	filtered.msg_name = (uint64_t)(uintptr_t)&un_out;
+	filtered.msg_namelen = (uint32_t)new_addrlen;
+	long rv = TAWC_RAW(TAWC_SYS_sendmsg, args->a, (long)&filtered,
+			   args->c, 0, 0, 0);
 	if (close_fd >= 0) tawc_close(close_fd);
 	return rv;
 }

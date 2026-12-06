@@ -34,6 +34,23 @@ class SessionHoldsTest {
     }
 
     @Test
+    fun summaryCountsAudio() {
+        val s = SessionSummary.of(
+            listOf(Reason.Audio("sid"), Reason.Terminal("sid")),
+        )
+        assertTrue(s.audio)
+        assertEquals(1, s.terminals)
+    }
+
+    @Test
+    fun audioOnlySummary() {
+        val s = SessionSummary.of(listOf(Reason.Audio("arch")))
+        assertTrue(s.audio)
+        assertEquals(0, s.terminals)
+        assertEquals(emptyList<String>(), s.commands)
+    }
+
+    @Test
     fun releaseIsIdempotent() {
         val a = SessionHolds.acquire(Reason.Terminal("arch"))
         val b = SessionHolds.acquire(Reason.Terminal("arch"))

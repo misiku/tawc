@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import me.phie.tawc.audio.AudioBridge
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -127,6 +128,7 @@ class SessionService : Service() {
         SessionHolds.serviceStopped(this)
         SessionWake.serviceStopped(this)
         releaseLocks()
+        AudioBridge.stopAll()
         scope.cancel()
         super.onDestroy()
     }
@@ -260,6 +262,7 @@ class SessionService : Service() {
                 parts += resources.getQuantityString(R.plurals.session_remote_clients, s.remoteClients, s.remoteClients)
             }
         }
+        if (s.audio) parts += getString(R.string.session_audio)
         // Only a windowless compositor (e.g. serving a clipboard client).
         if (parts.isEmpty()) parts += getString(R.string.session_display_server)
         if (SessionWake.held.value) parts += getString(R.string.session_awake)

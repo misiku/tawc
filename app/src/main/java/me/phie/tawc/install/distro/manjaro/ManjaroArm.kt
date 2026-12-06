@@ -145,5 +145,10 @@ internal object ManjaroArm : Distro {
     override fun installBasePackages(method: InstallationMethod, rootfs: String, log: (String) -> Unit) =
         ArchPacmanCommon.installBasePackages(method, rootfs, basePackages, log)
 
+    override val audioPackages: List<String> = ArchPacmanCommon.AUDIO_PACKAGES
+
+    override fun installAudioPackages(method: InstallationMethod, rootfs: String, log: (String) -> Unit) =
+        ArchPacmanCommon.installAudioPackages(method, rootfs, audioPackages, log)
+
     override val upgradeCommand: String = ArchPacmanCommon.UPGRADE_COMMAND
 }

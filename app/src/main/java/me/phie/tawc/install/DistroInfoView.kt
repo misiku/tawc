@@ -32,6 +32,7 @@ import me.phie.tawc.ui.plainIconButton
 import me.phie.tawc.ui.tawcButtonSizePx
 import me.phie.tawc.ui.tonalButton
 import me.phie.tawc.ui.verticalLp
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
@@ -184,6 +185,19 @@ class DistroInfoView(private val activity: AppCompatActivity) {
             View(activity),
             LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f),
         )
+        if (installation.state == Installation.State.READY &&
+            AudioSupport.needed(installation, File(rootfsPath))
+        ) {
+            content.addView(
+                activity.tonalButton(getString(R.string.action_install_audio)) {
+                    InstallationService.startAudioSetup(activity, installation.id)
+                    activity.startActivity(
+                        LogScreenActivity.intentFor(activity, "audio:${installation.id}"),
+                    )
+                },
+                verticalLp(MATCH_PARENT, WRAP_CONTENT, bottomMargin = pad / 2),
+            )
+        }
         if (installation.state == Installation.State.READY && installation.method == TawcrootMethod.KEY) {
             content.addView(
                 activity.tonalButton(getString(R.string.action_export)) { confirmExport(installation) },
