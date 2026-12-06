@@ -236,6 +236,15 @@ the already-released AHB could be mid-write on the client side while
 we sampled it again. See the git history around "Remove early-release
 flicker race for wlegl buffers" for the prior scheme.
 
+That late release is still CPU-side only: the event goes out when the
+next buffer is committed, not when the GPU has finished sampling the
+buffer being replaced. `render_frame` closes that gap by waiting on the
+frame's EGL `SyncPoint` (from `frame.finish()`) after `swap_buffers`.
+Releases are only emitted from a later dispatch, so a client cannot
+rewrite an AHB while the compositor's GPU still reads it. When no fence
+is available, `finish()` falls back to `glFinish()` and returns a
+signaled sync point, so the wait is a no-op and the semantics hold.
+
 `presentBuffer` blocks until the previous frame callback arrives, which
 is how upstream pins the client to the compositor's cadence. The fork
 bounds that wait (150 ms default, `HYBRIS_WAYLAND_FRAME_TIMEOUT_MS`,
@@ -261,6 +270,15 @@ return `0` ("content undefined, redraw everything"), which disables
 partial-present at a small cost in client work but is always correct.
 See `libhybris/TAWC_FORK.md`. Accurate per-slot ages would recover
 partial-present but we don't track them yet.
+
+The zink X11 path needed the same policy at the Mesa layer: its AHB
+swapchain (libhybris Vulkan XCB WSI -> TAWC-DRI) also does not preserve
+contents, and `NATIVE_WINDOW_BUFFER_AGE` is not consulted by Mesa.
+`deps/mesa-patches/mesa/09-tawc-zink-x11-no-partial.patch` stops the
+X11 Kopper path advertising `EGL_EXT_buffer_age`,
+`EGL_EXT_swap_buffers_with_damage` and `EGL_KHR_partial_update`, so
+clients (Chromium's compositor included) redraw full frames. swrast
+keeps the extensions; its buffers are CPU-mapped and preserved.
 
 ## What this replaces
 

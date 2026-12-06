@@ -209,6 +209,21 @@ channel order, so they would displace RGBA), drops `EGL_PIXMAP_BIT`
 resources. Result: the X11 swapchain is `VK_FORMAT_R8G8B8A8_UNORM`
 (37), matching the RGBA_8888 AHB.
 
+Patch `09-tawc-zink-x11-no-partial.patch` turns off the damage/age
+extensions on the X11 Kopper path:
+`EGL_EXT_buffer_age`, `EGL_EXT_swap_buffers_with_damage` and
+`EGL_KHR_partial_update` are not advertised (swrast keeps them). The
+Android ANativeWindow swapchain behind TAWC-DRI does not preserve
+contents across presents and the transport has no damage support
+(`X11NativeWindow::prepareSwap` ignores the rects; Xwayland attaches
+full buffers), so a client that trusts buffer age would redraw only
+part of a buffer and leave stale/undefined pixels elsewhere —
+Chromium's compositor did exactly that during scroll damage, producing
+white/garbage streaks. This is the Kopper analogue of libhybris's
+`NATIVE_WINDOW_BUFFER_AGE=0`; it forces full redraws. Verified with
+`eglinfo -p x11 -s`: the three extensions disappear from the X11
+client extension list.
+
 Verified on Adreno 830: `eglinfo -B -p x11 -a glcore` reports Zink 4.6
 core; `es2gears_x11` swaps ~400 frames in 8 s with `format=37` and no
 `DEVICE_LOST`; a GLSL 330 desktop-GL X11 client renders 120 frames and
@@ -231,6 +246,18 @@ notes/xwayland.md "X11 client scale / HiDPI"), X11 Chromium also reports
 `devicePixelRatio == GUI scale` and renders at native pixels; launcher
 entries that explicitly select `--ozone-platform=x11` additionally get
 `--force-device-scale-factor=<GUI scale>` appended.
+
+Chromium-family apps also need `--disable-gpu-rasterization` on zink.
+GPU-rasterized tiles corrupt on periodic repaints: on Chromium's Bing
+homepage (search box focused, so the caret repaints it every ~0.5 s)
+the screen alternates between a normal frame and one with
+vertically-stretched browser-UI glyphs and a missing hero image.
+CPU raster (`--disable-gpu-rasterization`, GPU compositing stays on)
+is clean; `--disable-partial-raster`, `--num-raster-threads=1`,
+`--in-process-gpu`, `--disable-oop-rasterization`,
+`mesa_glthread=false`, `ZINK_DEBUG=sync|flushsync|norp` and
+`--ui-disable-partial-swap` all still corrupt. The launcher adds the
+flag automatically for Chromium-family entries on this backend.
 
 **Wayland ozone** now also gets a GPU process (patch 08 +
 `TAWC_ZINK_SURFACELESS_GBM=1`): ANGLE asks the system EGL for

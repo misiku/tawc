@@ -56,7 +56,7 @@ class EntryLauncherTest {
     @Test
     fun zinkChromiumGetsX11GpuFlags() = assertEquals(
         "--x --no-sandbox --use-gl=angle --use-angle=gl-egl --touch-events=enabled " +
-            "--ozone-platform=x11 --disable-high-precision-scrolling",
+            "--disable-gpu-rasterization --ozone-platform=x11 --disable-high-precision-scrolling",
         argsSeen(chromium = true, zinkGpu = true),
     )
 
@@ -65,7 +65,7 @@ class EntryLauncherTest {
     fun zinkChromiumExplicitX11KeepsDprAndScroll() = assertEquals(
         "--x --ozone-platform=x11 --no-sandbox --force-device-scale-factor=3.0 " +
             "--disable-high-precision-scrolling --use-gl=angle --use-angle=gl-egl " +
-            "--touch-events=enabled",
+            "--touch-events=enabled --disable-gpu-rasterization",
         argsSeen(
             chromium = true,
             exec = "app --x --ozone-platform=x11",
@@ -78,7 +78,7 @@ class EntryLauncherTest {
     @Test
     fun zinkChromiumExplicitWaylandKeepsWayland() = assertEquals(
         "--x --ozone-platform=wayland --no-sandbox --use-gl=angle --use-angle=gl-egl " +
-            "--touch-events=enabled",
+            "--touch-events=enabled --disable-gpu-rasterization",
         argsSeen(
             chromium = true,
             exec = "app --x --ozone-platform=wayland",

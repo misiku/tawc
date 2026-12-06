@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use log::{error, info};
+use log::{error, info, warn};
 
 use smithay::backend::egl::display::PixelFormat;
 use smithay::backend::egl::{EGLContext, EGLDisplay};
@@ -25,6 +25,7 @@ use smithay::backend::renderer::element::surface::{
     WaylandSurfaceRenderElement, WaylandSurfaceTexture,
 };
 use smithay::backend::renderer::element::AsRenderElements;
+use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{buffer_type, Bind, BufferType, Color32F, Frame, Renderer};
 use smithay::backend::renderer::utils::{
     draw_render_elements, CommitCounter, DamageSet, OpaqueRegions,
@@ -673,6 +674,36 @@ fn draw_elements(
     Ok(())
 }
 
+/// Block until the GPU has finished every command issued for this frame.
+///
+/// Dispatch cannot run concurrently with `render_frame`, and every
+/// `wl_buffer.release` is emitted from a dispatch, so waiting here orders
+/// buffer reuse after the GPU's reads of the client buffer.
+/// `SyncPoint::wait` is the CPU-blocking form (`eglClientWaitSyncKHR`);
+/// `Renderer::wait` only inserts an `eglWaitSync` into the command stream,
+/// which a later dispatch could still outrun. `finish()` returns
+/// `SyncPoint::signaled()` after its `glFinish` fallback, so this is a
+/// no-op there.
+fn wait_for_frame_sync(sync: &SyncPoint) -> Result<(), Box<dyn std::error::Error>> {
+    const MAX_RETRIES: u32 = 8;
+    let mut retries = 0;
+    loop {
+        match sync.wait() {
+            Ok(()) => return Ok(()),
+            Err(e) if retries < MAX_RETRIES => {
+                retries += 1;
+                warn!("frame fence wait interrupted ({e}); retrying ({retries}/{MAX_RETRIES})");
+            }
+            Err(e) => {
+                return Err(format!(
+                    "frame fence wait failed after {MAX_RETRIES} retries: {e}"
+                )
+                .into());
+            }
+        }
+    }
+}
+
 /// Render one frame for the active desktop host: bind that host's EGL surface,
 /// clear, draw each window at its placement (with a scrim under the topmost
 /// dialog), and swap. Caller skips hosts whose `egl_surface` is `None`.
@@ -741,9 +772,18 @@ pub fn render_frame(
 
     draw_elements(&elements, &mut frame, scale, screen_w, screen_h)?;
 
-    let _ = frame.finish()?;
+    let sync = frame.finish()?;
     drop(target);
-    egl_surface.swap_buffers(None)?;
+
+    // Queue the frame, then wait for its GPU work before returning to the
+    // event loop. `wl_buffer.release` only goes out from a later dispatch
+    // (a replacing commit or surface destroy); this orders that release
+    // after the GPU's reads of the client buffers, so a client cannot
+    // rewrite an AHB slot while we are still sampling it.
+    let swapped = egl_surface.swap_buffers(None);
+    let synced = wait_for_frame_sync(&sync);
+    swapped?;
+    synced?;
     Ok(())
 }
 

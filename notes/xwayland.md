@@ -295,6 +295,18 @@ of the box.
   es2gears_x11 went from ~2500 to ~52 presents/sec, gears still animate
   cleanly. Regression net: `xwayland::test_es2gears_x11_renders_via_ahb`
   asserts the steady-state present rate is 20–200/sec.
+- **TAWC-DRI release ordering (2026-12-06).** Smithay sends
+  `wl_buffer.release` as soon as the replacing commit swaps the buffer
+  out, but the compositor's GPU may still be sampling the old AHB.
+  Xwayland forwards the release immediately and libhybris hands the slot
+  back with `fenceFd = -1`, so a zink client (Chromium/VS Code) could
+  rewrite a tiled AHB mid-sample — white streaks or partial-window
+  corruption while scrolling. `render_frame` now keeps the `SyncPoint`
+  from `frame.finish()` and waits for it after `swap_buffers` before
+  returning to the event loop; every release is emitted from a later
+  dispatch, so client buffer reuse is ordered after the GPU's reads.
+  Measured on the Pad 2: 50 fps (display vsync) sustained over a 60 s
+  animated client, worst tick latency 6–8 ms of 19.97 ms.
 - **Phase 3 — dropped (2026-07-06).** Server-side EGL acceleration
   (GLAMOR-equivalent). Only matters for legacy XRender-heavy apps
   that nobody runs on a phone. Residue in the Phase 3 section below.

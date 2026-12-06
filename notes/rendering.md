@@ -234,6 +234,14 @@ Rendering follows Android's display vsync, on demand (`vsync.rs`,
 - Every commit sets both `needs_render` and `frame_callbacks_pending`.
   They are separate because Register/SurfaceChanged render directly and
   clear `needs_render` without sending callbacks.
+- A render tick blocks after `swap_buffers` on the frame's EGL fence
+  (`frame.finish()`'s `SyncPoint`) before returning to the event loop.
+  `wl_buffer.release` is only emitted from a later dispatch, so this
+  orders client buffer reuse after the GPU's reads of the client buffers;
+  without it a wlegl/zink client can overwrite an AHB while the
+  compositor still samples it. The wait is included in
+  `tick_latency_max_ns` (6–8 ms of 19.97 ms measured on the Pad 2 while
+  a client animated at the display rate).
 - Sending a callback also sets a per-surface "awaiting commit" marker
   (`AwaitingFrameCommit`, cleared on that surface's next commit). It
   closes the gap between the tick and the client's reply, during which

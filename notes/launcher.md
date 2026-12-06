@@ -79,7 +79,15 @@ screen"), plus pinned shortcuts.
    On the `libhybris-zink` backend the same pak probe also exports
    `LD_PRELOAD=/usr/lib/hybris/libvulkan.so.1` (appending any entry
    `LD_PRELOAD`) and appends
-   `--use-gl=angle --use-angle=gl-egl --touch-events=enabled`. The
+   `--use-gl=angle --use-angle=gl-egl --touch-events=enabled
+   --disable-gpu-rasterization`. The raster switch matters on zink:
+   GPU-rasterized tiles corrupt on periodic repaints, making Chromium's
+   Bing homepage alternate every ~0.5 s between normal and a frame with
+   vertically-stretched browser-UI glyphs and a missing hero image.
+   CPU raster is clean and keeps GPU compositing; `--disable-partial-raster`,
+   `--num-raster-threads=1`, `--in-process-gpu`, `--disable-oop-rasterization`,
+   `mesa_glthread=false` and the zink debug knobs (`sync`, `flushsync`,
+   `norp`) all still corrupt. The
    preload is required because Electron's binary has an RPATH that makes
    zink's `dlopen("libvulkan.so.1")` load the bundled Khronos loader
    (no ICDs → `VK_ERROR_INCOMPATIBLE_DRIVER`). Unless the entry already

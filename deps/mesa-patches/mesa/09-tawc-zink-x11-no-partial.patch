@@ -1,0 +1,47 @@
+From: tawc
+Origin: own
+
+EGL X11 Kopper: don't advertise buffer age or damage-based swap.
+
+TAWC presents X11 window buffers through libhybris's Vulkan XCB WSI
+(vkCreateXcbSurfaceKHR -> X11NativeWindow -> TAWC-DRI -> Xwayland),
+whose Android ANativeWindow swapchain does not preserve buffer
+contents across presents and whose transport has no damage support
+(X11NativeWindow::prepareSwap ignores the rects; Xwayland always
+attaches full buffers).
+
+Mesa's X11 Kopper path advertises EGL_EXT_buffer_age,
+EGL_EXT_swap_buffers_with_damage and EGL_KHR_partial_update and Zink
+tracks per-swapchain-image ages as if the presentation engine
+preserved contents. A client that trusts the age (Chromium's
+compositor during scroll damage) then redraws only part of a buffer
+whose other regions are stale or undefined, producing white/garbage
+streaks while scrolling.
+
+This is the Kopper analogue of the libhybris NATIVE_WINDOW_BUFFER_AGE=0
+fix: force full redraws instead. swrast keeps the extensions (its
+buffers are CPU-mapped and preserved).
+
+diff --git a/src/egl/drivers/dri2/platform_x11.c b/src/egl/drivers/dri2/platform_x11.c
+--- a/src/egl/drivers/dri2/platform_x11.c
++++ b/src/egl/drivers/dri2/platform_x11.c
+@@ -1219,6 +1219,17 @@ platform_x11_finalize(_EGLDisplay *disp, bool force_zink)
+    }
+    disp->Extensions.ANGLE_sync_control_rate = EGL_TRUE;
+-   disp->Extensions.EXT_buffer_age = EGL_TRUE;
+-   disp->Extensions.EXT_swap_buffers_with_damage = EGL_TRUE;
++   if (dri2_dpy->kopper) {
++      /* tawc: the X11 window's buffers live in an Android ANativeWindow
++       * swapchain that does not preserve contents across presents, and
++       * TAWC-DRI always ships full buffers. Buffer age / damage would let
++       * clients redraw only part of a buffer whose other regions are stale
++       * or undefined (white streaks while scrolling). */
++      disp->Extensions.EXT_buffer_age = EGL_FALSE;
++      disp->Extensions.EXT_swap_buffers_with_damage = EGL_FALSE;
++      disp->Extensions.KHR_partial_update = EGL_FALSE;
++   } else {
++      disp->Extensions.EXT_buffer_age = EGL_TRUE;
++      disp->Extensions.EXT_swap_buffers_with_damage = EGL_TRUE;
++   }
+
+    dri2_x11_add_configs_for_visuals(dri2_dpy, disp, !dri2_dpy->kopper);

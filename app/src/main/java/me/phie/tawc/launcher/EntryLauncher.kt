@@ -216,8 +216,12 @@ object EntryLauncher {
      * With [zinkGpu] (the libhybris-zink backend) the same probe also
      * switches Chromium-family apps onto the GPU path: preload libhybris's
      * libvulkan (Electron's RPATH otherwise loads its bundled Khronos
-     * loader, which has no ICDs), use ANGLE on Mesa EGL, and enable touch
-     * events. X11 ozone is the only GPU-compositing path, so it is forced
+     * loader, which has no ICDs), use ANGLE on Mesa EGL, enable touch
+     * events, and disable GPU rasterization (zink's GPU raster corrupts
+     * tiles on periodic repaints: Chromium's Bing page alternates
+     * between normal and stretched/garbled UI layers every ~0.5 s; CPU
+     * raster is clean and GPU compositing stays on).
+     * X11 ozone is the only GPU-compositing path, so it is forced
      * unless the entry already chose an ozone platform; the X11 wheel
      * workaround comes with it. `--force-device-scale-factor` is left out:
      * Xwayland's Xft.dpi already gives Chromium the GUI scale.
@@ -279,7 +283,7 @@ object EntryLauncher {
                 else " --disable-high-precision-scrolling"
                 " --ozone-platform=x11$scroll"
             }
-            " --use-gl=angle --use-angle=gl-egl --touch-events=enabled$platform"
+            " --use-gl=angle --use-angle=gl-egl --touch-events=enabled --disable-gpu-rasterization$platform"
         } else {
             ""
         }

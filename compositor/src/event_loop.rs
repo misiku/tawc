@@ -1459,6 +1459,8 @@ fn frame_tick(data: &mut TawcState, time_ns: i64) {
     if data.needs_render && render_visible_host(data) {
         data.needs_render = false;
         // Presentation feedback and wl_buffer.release from the render.
+        // render_frame returns only after the frame's GPU work is complete,
+        // so a release cannot race the GPU's reads of client buffers.
         if let Err(e) = data.display_handle.flush_clients() {
             error!("flush_clients error in frame tick: {}", e);
         }
