@@ -36,11 +36,15 @@ internal class InputToolbar(
     private val collapsed: TextView
     private val panel: LinearLayout
     private val header: LinearLayout
-    private val comboPanel: GridLayout
+    private val comboPanel: LinearLayout
     private val keyboardButton: TextView
     private val rightClickButton: TextView
     private val comboButton: TextView
     private val modifierButtons = LinkedHashMap<InputModifiers.Mod, TextView>()
+    private val heldKeys =
+        KeyHoldTracker<TextView> { keycode, pressed ->
+            NativeBridge.nativeSendKeyState(keycode, pressed)
+        }
 
     private var comboOpen = false
     private var rightClickArmed = false
@@ -78,16 +82,22 @@ internal class InputToolbar(
             isFocusable = false
             isFocusableInTouchMode = false
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            isMotionEventSplittingEnabled = true
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
             addView(collapsed)
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) = releaseAllHeldKeys()
+            })
         }
 
         header = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isMotionEventSplittingEnabled = true
             setPadding(dp(6), dp(2), dp(6), dp(2))
             addView(TextView(activity).apply {
                 text = "⋮⋮"
@@ -108,26 +118,33 @@ internal class InputToolbar(
         }
         comboButton = actionButton("Combo") {
             comboOpen = !comboOpen
+            if (!comboOpen) releaseAllHeldKeys()
             comboPanel.visibility = if (comboOpen) View.VISIBLE else View.GONE
             refreshModifierButtons()
             view.post { clampPosition() }
         }
 
-        comboPanel = GridLayout(activity).apply {
-            columnCount = 8
+        comboPanel = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            // The arrow cluster is physically on the right on a keyboard.
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             visibility = View.GONE
             setPadding(0, dp(4), 0, 0)
+            isMotionEventSplittingEnabled = true
         }
 
         val actions = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(keyboardButton, weightParams())
-            addView(rightClickButton, weightParams())
-            addView(comboButton, weightParams())
+            gravity = Gravity.CENTER
+            addView(keyboardButton, actionParams())
+            addView(rightClickButton, actionParams())
+            addView(comboButton, actionParams())
         }
 
         panel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            isMotionEventSplittingEnabled = true
             background = rounded(dp(16), dp(1), 0x33FFFFFF)
             elevation = dp(8).toFloat()
             setPadding(dp(6), dp(4), dp(6), dp(6))
@@ -154,6 +171,7 @@ internal class InputToolbar(
     }
 
     fun setVisible(visible: Boolean) {
+        if (!visible) releaseAllHeldKeys()
         view.visibility = if (visible) View.VISIBLE else View.GONE
         if (visible) view.post { clampPosition() }
     }
@@ -170,6 +188,7 @@ internal class InputToolbar(
     /** The Activity lost window focus: do not leave a right click armed
      *  for an indeterminate later tap. */
     fun onWindowFocusLost() {
+        releaseAllHeldKeys()
         if (rightClickArmed) {
             rightClickArmed = false
             activity.setRightClickNextForToolbar(false)
@@ -179,62 +198,128 @@ internal class InputToolbar(
     }
 
     fun detach() {
+        releaseAllHeldKeys()
         InputModifiers.removeListener(modifierListener)
     }
 
     // --- Combo key pad -----------------------------------------------------
 
     private fun buildComboPanel() {
-        fun addModifier(mod: InputModifiers.Mod, label: String) {
+        // Two rows: function keys left, an inverted-T arrow cluster right
+        // (the physical-keyboard arrangement). Explicit cells keep the
+        // arrow block stable regardless of label widths.
+        val functionGrid = GridLayout(activity).apply {
+            columnCount = 6
+            rowCount = 2
+            isMotionEventSplittingEnabled = true
+        }
+        val arrowGrid = GridLayout(activity).apply {
+            columnCount = 3
+            rowCount = 2
+            isMotionEventSplittingEnabled = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(6) }
+        }
+
+        fun addModifier(mod: InputModifiers.Mod, label: String, row: Int, col: Int) {
             val button = keyButton(label)
+            button.layoutParams = cell(row, col)
             button.setOnClickListener { InputModifiers.toggle(mod) }
             modifierButtons[mod] = button
-            comboPanel.addView(button)
+            functionGrid.addView(button)
         }
 
-        fun addKey(label: String, keycode: Int) {
-            val button = keyButton(label)
-            button.setOnClickListener {
-                sendKeyWithModifiers(keycode, InputModifiers.consume())
-            }
-            comboPanel.addView(button)
+        fun addHoldKey(
+            grid: GridLayout,
+            label: String,
+            keycode: Int,
+            row: Int,
+            col: Int,
+            arrow: Boolean = false,
+        ) {
+            val button = keyButton(label, arrow = arrow)
+            button.layoutParams = cell(row, col)
+            button.setOnTouchListener(holdListener(button, keycode))
+            grid.addView(button)
         }
 
-        addKey("ESC", KeyEvent.KEYCODE_ESCAPE)
-        addKey("TAB", KeyEvent.KEYCODE_TAB)
-        addModifier(InputModifiers.Mod.CTRL, "CTRL")
-        addModifier(InputModifiers.Mod.ALT, "ALT")
-        addModifier(InputModifiers.Mod.SHIFT, "SHIFT")
-        addKey("BKSP", KeyEvent.KEYCODE_DEL)
-        addKey("ENTER", KeyEvent.KEYCODE_ENTER)
-        addKey("DEL", KeyEvent.KEYCODE_FORWARD_DEL)
+        addHoldKey(functionGrid, "ESC", KeyEvent.KEYCODE_ESCAPE, 0, 0)
+        addHoldKey(functionGrid, "TAB", KeyEvent.KEYCODE_TAB, 0, 1)
+        addModifier(InputModifiers.Mod.CTRL, "CTRL", 0, 2)
+        addModifier(InputModifiers.Mod.ALT, "ALT", 0, 3)
+        addModifier(InputModifiers.Mod.SHIFT, "SHIFT", 0, 4)
+        addHoldKey(functionGrid, "BKSP", KeyEvent.KEYCODE_DEL, 0, 5)
 
-        addKey("←", KeyEvent.KEYCODE_DPAD_LEFT)
-        addKey("↑", KeyEvent.KEYCODE_DPAD_UP)
-        addKey("↓", KeyEvent.KEYCODE_DPAD_DOWN)
-        addKey("→", KeyEvent.KEYCODE_DPAD_RIGHT)
-        addKey("HOME", KeyEvent.KEYCODE_MOVE_HOME)
-        addKey("END", KeyEvent.KEYCODE_MOVE_END)
-        addKey("PGUP", KeyEvent.KEYCODE_PAGE_UP)
-        addKey("PGDN", KeyEvent.KEYCODE_PAGE_DOWN)
+        addHoldKey(functionGrid, "ENTER", KeyEvent.KEYCODE_ENTER, 1, 0)
+        addHoldKey(functionGrid, "DEL", KeyEvent.KEYCODE_FORWARD_DEL, 1, 1)
+        addHoldKey(functionGrid, "HOME", KeyEvent.KEYCODE_MOVE_HOME, 1, 2)
+        addHoldKey(functionGrid, "END", KeyEvent.KEYCODE_MOVE_END, 1, 3)
+        addHoldKey(functionGrid, "PGUP", KeyEvent.KEYCODE_PAGE_UP, 1, 4)
+        addHoldKey(functionGrid, "PGDN", KeyEvent.KEYCODE_PAGE_DOWN, 1, 5)
+
+        addHoldKey(arrowGrid, "↑", KeyEvent.KEYCODE_DPAD_UP, 0, 1, arrow = true)
+        addHoldKey(arrowGrid, "←", KeyEvent.KEYCODE_DPAD_LEFT, 1, 0, arrow = true)
+        addHoldKey(arrowGrid, "↓", KeyEvent.KEYCODE_DPAD_DOWN, 1, 1, arrow = true)
+        addHoldKey(arrowGrid, "→", KeyEvent.KEYCODE_DPAD_RIGHT, 1, 2, arrow = true)
+
+        comboPanel.addView(functionGrid)
+        comboPanel.addView(arrowGrid)
     }
 
-    private fun keyButton(label: String): TextView =
+    private fun cell(row: Int, col: Int): GridLayout.LayoutParams =
+        GridLayout.LayoutParams(GridLayout.spec(row), GridLayout.spec(col)).apply {
+            setMargins(dp(2), dp(2), dp(2), dp(2))
+        }
+
+    private fun holdListener(button: TextView, keycode: Int): View.OnTouchListener =
+        View.OnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (!heldKeys.isHeld(button)) {
+                        val mods = InputModifiers.consume().map { it.keycode }
+                        if (heldKeys.press(button, keycode, mods)) {
+                            setKeyHeld(button, true)
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (heldKeys.release(button)) setKeyHeld(button, false)
+                    button.performClick()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (heldKeys.release(button)) setKeyHeld(button, false)
+                    true
+                }
+                else -> true
+            }
+        }
+
+    private fun releaseAllHeldKeys() {
+        heldKeys.releaseAll().forEach { setKeyHeld(it, false) }
+    }
+
+    private fun setKeyHeld(button: TextView, held: Boolean) {
+        button.background = rounded(dp(8), color = if (held) ACCENT else BG)
+        button.setTextColor(if (held) Color.BLACK else Color.WHITE)
+    }
+
+    private fun keyButton(label: String, arrow: Boolean = false): TextView =
         TextView(activity).apply {
             text = label
-            textSize = 12f
+            textSize = if (arrow) 20f else 12f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             background = rounded(dp(8))
             isClickable = true
             isFocusable = false
             isFocusableInTouchMode = false
-            minWidth = dp(38)
-            minHeight = dp(38)
+            minWidth = dp(if (arrow) 52 else 38)
+            minHeight = dp(if (arrow) 52 else 38)
             setPadding(dp(4), dp(6), dp(4), dp(6))
-            layoutParams = GridLayout.LayoutParams().apply {
-                setMargins(dp(2), dp(2), dp(2), dp(2))
-            }
         }
 
     private fun actionButton(label: String, onClick: () -> Unit): TextView =
@@ -247,14 +332,18 @@ internal class InputToolbar(
             isClickable = true
             isFocusable = false
             isFocusableInTouchMode = false
+            minWidth = dp(96)
             minHeight = dp(40)
             setPadding(dp(8), dp(6), dp(8), dp(6))
             setOnClickListener { onClick() }
         }
 
-    private fun weightParams(): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            val margin = ((6 * activity.resources.displayMetrics.density).roundToInt())
+    private fun actionParams(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            val margin = dp(6)
             setMargins(margin, margin, margin, 0)
         }
 
@@ -345,6 +434,7 @@ internal class InputToolbar(
     }
 
     private fun setExpanded(value: Boolean) {
+        if (!value) releaseAllHeldKeys()
         collapsed.visibility = if (value) View.GONE else View.VISIBLE
         panel.visibility = if (value) View.VISIBLE else View.GONE
         if (!value) {

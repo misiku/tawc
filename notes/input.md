@@ -132,9 +132,18 @@ dismisses the IME, and it is shown when the launch splash is gone.
   makes the seat advertise `wl_pointer` even in `None` mode; the capability
   is kept until no GUI hosts remain (removing it under a live client makes
   some clients treat the seat as gone).
-- **Combo**: expands a key pad (`ESC TAB CTRL ALT SHIFT BKSP ENTER DEL` and
-  arrows/HOME/END/PGUP/PGDN). CTRL/ALT/SHIFT are one-shot modifiers stored
-  in the app-wide `InputModifiers` singleton: the next input — a toolbar
+- **Combo**: expands a two-row key pad. The left block holds the function
+  keys (`ESC TAB CTRL ALT SHIFT BKSP` / `ENTER DEL HOME END PGUP PGDN`);
+  the right block is an inverted-T arrow cluster (`↑` above `↓`, `←`/`→`
+  flanking it) with larger targets, matching a physical keyboard. The keys
+  are press-and-hold: `ACTION_DOWN` sends a real key-down
+  (`nativeSendKeyState`), `ACTION_UP`/`CANCEL` the matching release, so a
+  held arrow keeps steering/accelerating in games. Repeat is left to the
+  guest: the compositor advertises `wl_keyboard.repeat_info` (200 ms,
+  25 Hz) and Xwayland configures X autorepeat; the app has no repeat timer.
+  Held keys are released when Combo closes, the panel collapses or hides,
+  the window loses focus, or the toolbar detaches. CTRL/ALT/SHIFT are
+  one-shot modifiers stored in the app-wide `InputModifiers` singleton: the next input — a toolbar
   key, a key event the Android IME sends through `TawcInputConnection`
   (Backspace/Enter/arrows), or the first character the IME commits or
   starts composing — is delivered with those modifiers held, then they

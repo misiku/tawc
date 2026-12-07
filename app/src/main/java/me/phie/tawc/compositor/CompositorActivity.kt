@@ -146,6 +146,9 @@ class CompositorActivity : Activity(), SurfaceHolder.Callback {
         surfaceView = TawcSurfaceView(this)
         rootView = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
+            // Let a toolbar key and a SurfaceView touch coexist (turn +
+            // accelerate on the on-screen pad).
+            isMotionEventSplittingEnabled = true
             addView(surfaceView, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
