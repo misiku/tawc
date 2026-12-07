@@ -70,6 +70,11 @@ internal object MethodConverter {
         val reject: (Int, String) -> Verdict.Rejected = { id, arg ->
             Verdict.Rejected(context.getString(id, arg))
         }
+        val chrootBindConflict = if (targetKey == ChrootMethod.KEY) {
+            ChrootMounter.externalBindConflict(installation.externalBinds)
+        } else {
+            null
+        }
         return when {
             !Installation.isValidId(installation.id) ->
                 Verdict.Rejected(context.getString(R.string.install_reject_invalid_id))
@@ -87,13 +92,11 @@ internal object MethodConverter {
             // uid; without it the slot cannot be salvaged.
             source == ChrootMethod.KEY && !Su.rootAvailable() ->
                 Verdict.Rejected(context.getString(R.string.convert_reject_root_unavailable))
-            targetKey == ProotMethod.KEY && installation.externalBinds.isNotEmpty() ->
-                Verdict.Rejected(context.getString(R.string.convert_reject_external_binds))
             targetKey == ProotMethod.KEY &&
                 installation.bootstrapFlavor == Installation.FLAVOR_PACKAGES ->
                 Verdict.Rejected(context.getString(R.string.convert_reject_packages))
-            targetKey == ChrootMethod.KEY && installation.externalBinds.isNotEmpty() ->
-                Verdict.Rejected(context.getString(R.string.convert_reject_external_binds_chroot))
+            chrootBindConflict != null ->
+                Verdict.Rejected(chrootBindConflict)
             targetKey == ChrootMethod.KEY &&
                 installation.bootstrapFlavor == Installation.FLAVOR_PACKAGES ->
                 Verdict.Rejected(context.getString(R.string.convert_reject_packages_chroot))
@@ -118,6 +121,11 @@ internal object MethodConverter {
         when (val verdict = plan(context, installation, targetKey)) {
             is Verdict.Rejected -> throw IOException(verdict.reason)
             is Verdict.Allowed -> Unit
+        }
+        if (targetKey == ChrootMethod.KEY) {
+            ChrootMounter.hostBindProblem(store.rootfsDir(id), installation.externalBinds)?.let {
+                throw IOException(it)
+            }
         }
         if (!DistroBusy.mark(id, "being converted")) {
             throw IOException("distro '$id' is already busy")

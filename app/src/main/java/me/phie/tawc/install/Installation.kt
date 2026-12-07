@@ -57,11 +57,10 @@ data class Installation(
      */
     val tawcInstalls: List<TawcInstall> = emptyList(),
     /**
-     * User-configured host-dir binds applied to every tawcroot spawn
-     * of this install (see [ExternalBind]). Set at install time (the
-     * service seeds defaults for fresh tawcroot installs) and edited
-     * via the manage-binds screen. Empty on legacy records and on
-     * non-tawcroot installs.
+     * User-configured host-dir binds applied to every spawn of this
+     * install (see [ExternalBind]). Set at install time and edited via
+     * the manage-binds screen. Empty on legacy records; every install
+     * method consumes the list.
      */
     val externalBinds: List<ExternalBind> = emptyList(),
     /**

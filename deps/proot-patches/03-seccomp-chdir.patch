@@ -94,7 +94,7 @@ index 77d5b27..88c0161 100644
 +	status = get_sysarg_path(tracee, new_guest, new_arg);
 +	if (status < 0)
 +		return status;
-+	status = translate_path(tracee, new_host, newdirfd, new_guest, false);
++	status = translate_path_ex(tracee, new_host, newdirfd, new_guest, false, true);
 +	if (status < 0)
 +		return status;
 +	if (lstat(new_host, &st) < 0 && lstat(new_guest, &st) == 0)
@@ -214,7 +214,7 @@ index 77d5b27..88c0161 100644
 +	 * place.  translate_path() would then map the host path a second
 +	 * time (and the result would not exist); prefer the existing
 +	 * original when that happens. */
-+	status = translate_path(tracee, host, dirfd, guest, false);
++	status = translate_path_ex(tracee, host, dirfd, guest, false, true);
 +	if (status < 0) {
 +		set_result_after_seccomp(tracee, status);
 +		return;
@@ -322,7 +322,7 @@ index 77d5b27..88c0161 100644
 +		set_result_after_seccomp(tracee, status);
 +		return;
 +	}
-+	status = translate_path(tracee, new_host, newdirfd, new_guest, false);
++	status = translate_path_ex(tracee, new_host, newdirfd, new_guest, false, true);
 +	if (status < 0) {
 +		set_result_after_seccomp(tracee, status);
 +		return;

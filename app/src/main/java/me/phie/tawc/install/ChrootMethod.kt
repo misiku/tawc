@@ -6,6 +6,7 @@ import me.phie.tawc.GraphicsBackend
 import me.phie.tawc.AppPaths
 import me.phie.tawc.Settings
 import java.io.File
+import java.io.IOException
 
 /**
  * Real-chroot implementation of [InstallationMethod]: bind mounts plus
@@ -66,9 +67,14 @@ class ChrootMethod(context: Context) : InstallationMethod, TerminalCapableMethod
         // Per-distro ando socket dir (notes/ando.md), bind-mounted only
         // when ando is enabled; test-mode override honored.
         val andoHostDir = store.andoHostDir(rootfs)
+        val externalBinds = spawnBinds(rootfs)
         val script = buildString {
             appendLine("set -eu")
-            appendLine(ChrootMounter.mountScript(rootfs, appPaths.shareDir.absolutePath, andoHostDir))
+            appendLine(
+                ChrootMounter.mountScript(
+                    rootfs, appPaths.shareDir.absolutePath, andoHostDir, externalBinds,
+                )
+            )
             // Quote rootfs and (if present) the user command into the
             // script. Both go through Sh.quote so paths with quotes
             // can't break out. The in-rootfs bash starts under
@@ -112,6 +118,7 @@ class ChrootMethod(context: Context) : InstallationMethod, TerminalCapableMethod
         store.idForRootfs(rootfs)?.let { DistroBusy.check(it) }
         LinkerConfig.install(rootfs)
         val andoHostDir = store.andoHostDir(rootfs)
+        val externalBinds = spawnBinds(rootfs)
         val rootfsQ = Sh.quote(rootfs)
         val envArgvQ = RootfsEnv.envArgv(
             RootfsEnv.Method.CHROOT,
@@ -125,7 +132,9 @@ class ChrootMethod(context: Context) : InstallationMethod, TerminalCapableMethod
         val script = buildString {
             appendLine("set -eu")
             appendLine(
-                ChrootMounter.mountScript(rootfs, appPaths.shareDir.absolutePath, andoHostDir),
+                ChrootMounter.mountScript(
+                    rootfs, appPaths.shareDir.absolutePath, andoHostDir, externalBinds,
+                ),
             )
             appendLine(execLine)
         }
@@ -141,6 +150,21 @@ class ChrootMethod(context: Context) : InstallationMethod, TerminalCapableMethod
             hostEnv = listOf("PATH=/system/bin:/system/xbin:/product/bin"),
             cwd = rootfs,
         )
+    }
+
+    /**
+     * Load, fail-closed-validate, and chroot-compatibility-check the
+     * install's external binds. Shared by [startInside] and
+     * [ptyShellExec]; the terminal's pty script calls the same
+     * [ChrootMounter.mountScript], so every chroot entry sees the same
+     * mount set.
+     */
+    private fun spawnBinds(rootfs: String): List<ExternalBind> {
+        val binds = ExternalBind.forSpawn(store, rootfs)
+        ChrootMounter.externalBindConflict(binds)?.let { throw IOException(it) }
+        ChrootMounter.guestPathProblem(File(rootfs), binds)?.let { throw IOException(it) }
+        ChrootMounter.hostBindProblem(File(rootfs), binds)?.let { throw IOException(it) }
+        return binds
     }
 
     override fun signalPty(pid: Int, signal: Int) {

@@ -18,7 +18,6 @@ import me.phie.tawc.install.AllFilesAccess
 import me.phie.tawc.install.Installation
 import me.phie.tawc.install.InstallationStore
 import me.phie.tawc.install.ManageBindsActivity
-import me.phie.tawc.install.TawcrootMethod
 import me.phie.tawc.install.buildAndoCommitRow
 import me.phie.tawc.install.distro.DistroRegistry
 import me.phie.tawc.licenses.LicensesActivity
@@ -157,7 +156,7 @@ class SettingsActivity : AppCompatActivity() {
                 buildAndoCommitRow(this, store, inst, andoCommitExecutor),
                 LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = pad / 2 },
             )
-            if (inst.method == TawcrootMethod.KEY && AllFilesAccess.declared(this)) {
+            if (AllFilesAccess.declared(this)) {
                 body.addView(
                     tonalButton(getString(R.string.distro_info_manage_binds)) {
                         startActivity(ManageBindsActivity.intentForInstall(this, inst.id))

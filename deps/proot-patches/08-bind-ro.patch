@@ -1,0 +1,645 @@
+--- a/src/cli/proot.c
++++ b/src/cli/proot.c
+@@ -42,7 +42,7 @@
+ 
+ 	/* ``chroot $PATH`` is semantically equivalent to ``mount
+ 	 * --bind $PATH /``.  */
+-	binding = new_binding(tracee, value, "/", true);
++	binding = new_binding(tracee, value, "/", true, false);
+ 	if (binding == NULL)
+ 		return -1;
+ 
+@@ -53,6 +53,8 @@
+ {
+ 	char *host;
+ 	char *guest;
++	bool read_only = false;
++	size_t length;
+ 
+ 	host = talloc_strdup(tracee->ctx, value);
+ 	if (host == NULL) {
+@@ -60,13 +62,22 @@
+ 		return -1;
+ 	}
+ 
++	/* TAWC: `-b src:dst:ro` marks the bind read-only. A host path
++	 * ending in ":ro" is not meaningful on Android, so the suffix is
++	 * unambiguous. */
++	length = strlen(host);
++	if (length > 3 && strcmp(host + length - 3, ":ro") == 0) {
++		host[length - 3] = '\0';
++		read_only = true;
++	}
++
+ 	guest = strchr(host, ':');
+ 	if (guest != NULL) {
+ 		*guest = '\0';
+ 		guest++;
+ 	}
+ 
+-	new_binding(tracee, host, guest, true);
++	new_binding(tracee, host, guest, true, read_only);
+ 	return 0;
+ }
+ 
+@@ -138,8 +149,8 @@
+ 	} while (!last);
+ 	assert(i == nb_args);
+ 
+-	new_binding(tracee, "/", HOST_ROOTFS, true);
+-	new_binding(tracee, "/dev/null", "/etc/ld.so.preload", false);
++	new_binding(tracee, "/", HOST_ROOTFS, true, false);
++	new_binding(tracee, "/dev/null", "/etc/ld.so.preload", false, false);
+ 
+ 	return 0;
+ }
+@@ -247,7 +258,7 @@
+ 			? expand_front_variable(tracee->ctx, bindings[i])
+ 			: value);
+ 
+-		new_binding(tracee, path, NULL, false);
++		new_binding(tracee, path, NULL, false, false);
+ 	}
+ }
+ 
+--- a/src/execve/exit.c
++++ b/src/execve/exit.c
+@@ -126,7 +126,7 @@
+ 		return -1;
+ 
+ 	/* Note: this binding will be removed once ptracee gets freed.  */
+-	binding = insort_binding3(ptracee, ptracee->life_context, host_path, guest_path);
++	binding = insort_binding3(ptracee, ptracee->life_context, host_path, guest_path, false);
+ 	if (binding == NULL)
+ 		return -1;
+ 
+--- a/src/extension/fake_id0/chroot.c
++++ b/src/extension/fake_id0/chroot.c
+@@ -103,7 +103,7 @@
+ 		/* Replace tracee bindings */
+ 		talloc_unlink(tracee, tracee->fs);
+ 		tracee->fs = talloc_zero(tracee, FileSystemNameSpace);
+-		binding = new_binding(tracee, path_host_absolute, "/", true);
++		binding = new_binding(tracee, path_host_absolute, "/", true, false);
+ 		initialize_bindings(tracee);
+ 
+ 		/* Restore current dir.  */
+--- a/src/path/binding.c
++++ b/src/path/binding.c
+@@ -106,10 +106,12 @@
+ 
+ 	CIRCLEQ_FOREACH_(tracee, binding, GUEST) {
+ 		if (compare_paths(binding->host.path, binding->guest.path) == PATHS_ARE_EQUAL)
+-			note(tracee, INFO, USER, "binding = %s", binding->host.path);
++			note(tracee, INFO, USER, "binding = %s%s",
++				binding->host.path, binding->read_only ? ":ro" : "");
+ 		else
+-			note(tracee, INFO, USER, "binding = %s:%s",
+-				binding->host.path, binding->guest.path);
++			note(tracee, INFO, USER, "binding = %s:%s%s",
++				binding->host.path, binding->guest.path,
++				binding->read_only ? ":ro" : "");
+ 	}
+ }
+ 
+@@ -395,7 +397,8 @@
+  */
+ Binding *insort_binding3(const Tracee *tracee, const TALLOC_CTX *context,
+ 			const char host_path[PATH_MAX],
+-			const char guest_path[PATH_MAX])
++			const char guest_path[PATH_MAX],
++			bool read_only)
+ {
+ 	Binding *binding;
+ 
+@@ -408,6 +411,7 @@
+ 
+ 	binding->host.length = strlen(binding->host.path);
+ 	binding->guest.length = strlen(binding->guest.path);
++	binding->read_only = read_only;
+ 
+ 	insort_binding2(tracee, binding);
+ 
+@@ -454,7 +458,8 @@
+  * missing @host path only if @must_exist is true.  This function
+  * returns the allocated binding on success, NULL on error.
+  */
+-Binding *new_binding(Tracee *tracee, const char *host, const char *guest, bool must_exist)
++Binding *new_binding(Tracee *tracee, const char *host, const char *guest,
++		     bool must_exist, bool read_only)
+ {
+ 	Binding *binding;
+ 	char base[PATH_MAX];
+@@ -475,6 +480,9 @@
+ 	if (binding == NULL)
+ 		return NULL;
+ 
++	binding->must_exist = must_exist;
++	binding->read_only = read_only;
++
+ 	/* Canonicalize the host part of the binding, as expected by
+ 	 * get_binding().  */
+ 	status = realpath2(tracee->reconf.tracee, binding->host.path, host, true);
+@@ -662,6 +670,7 @@
+ 
+ 		induced_binding->host.length = strlen(induced_binding->host.path);
+ 		induced_binding->guest.length = strlen(induced_binding->guest.path);
++		induced_binding->read_only = old_binding->read_only;
+ 
+ 		VERBOSE(tracee, 2, "induced binding: %s:%s (old) & %s:%s (new) -> %s:%s (induced)",
+ 			old_binding->host.path, old_binding->guest.path, path, new_binding->guest.path,
+--- a/src/path/binding.h
++++ b/src/path/binding.h
+@@ -35,6 +35,8 @@
+ 
+ 	bool need_substitution;
+ 	bool must_exist;
++	/* TAWC: `-b src:dst:ro` — writes through this binding fail EROFS. */
++	bool read_only;
+ 
+ 	struct {
+ 		CIRCLEQ_ENTRY(binding) pending;
+@@ -46,8 +48,10 @@
+ typedef CIRCLEQ_HEAD(bindings, binding) Bindings;
+ 
+ extern Binding *insort_binding3(const Tracee *tracee, const TALLOC_CTX *context,
+-				const char host_path[PATH_MAX], const char guest_path[PATH_MAX]);
+-extern Binding *new_binding(Tracee *tracee, const char *host, const char *guest, bool must_exist);
++				const char host_path[PATH_MAX], const char guest_path[PATH_MAX],
++				bool read_only);
++extern Binding *new_binding(Tracee *tracee, const char *host, const char *guest,
++			    bool must_exist, bool read_only);
+ extern int initialize_bindings(Tracee *tracee);
+ extern const char *get_path_binding(const Tracee* tracee, Side side, const char path[PATH_MAX]);
+ extern Binding *get_binding(const Tracee *tracee, Side side, const char path[PATH_MAX]);
+--- a/src/path/glue.c
++++ b/src/path/glue.c
+@@ -181,7 +181,7 @@
+ 
+ 	/* From the example, create the binding "/black" ->
+ 	 * "$GLUE/black".  */
+-	binding = insort_binding3(tracee, tracee->glue, tracee->glue, guest_path);
++	binding = insort_binding3(tracee, tracee->glue, tracee->glue, guest_path, false);
+ 	if (binding == NULL)
+ 		return 0;
+ 
+--- a/src/path/path.c
++++ b/src/path/path.c
+@@ -312,11 +312,13 @@
+  * @user_path)".  If @user_path is not absolute then it is relative to
+  * the directory referred by the descriptor @dir_fd (AT_FDCWD is for
+  * the current working directory).  See the documentation of
+- * canonicalize() for the meaning of @deref_final.  This function
+- * returns -errno if an error occured, otherwise 0.
++ * canonicalize() for the meaning of @deref_final.  When @write is true
++ * and the final guest path is inside a read-only binding this returns
++ * -EROFS.  This function returns -errno if an error occured, otherwise
++ * 0.
+  */
+-int translate_path(Tracee *tracee, char result[PATH_MAX], int dir_fd,
+-		const char *user_path, bool deref_final)
++int translate_path_ex(Tracee *tracee, char result[PATH_MAX], int dir_fd,
++		const char *user_path, bool deref_final, bool write)
+ {
+ 	char guest_path[PATH_MAX];
+ 	int status;
+@@ -374,6 +376,17 @@
+ 	if (status < 0)
+ 		return status;
+ 
++	/* TAWC: a write that lands in a read-only binding fails like a
++	 * read-only filesystem. The lookup is on the canonical guest
++	 * path, before substitute_binding() converts it to a host path;
++	 * get_binding() returns the deepest match, so a writable bind
++	 * nested inside a read-only one still wins. */
++	if (write) {
++		const Binding *binding = get_binding(tracee, GUEST, result);
++		if (binding != NULL && binding->read_only)
++			return -EROFS;
++	}
++
+ 	/* Final binding substitution to convert "result" into a host
+ 	 * path, since canonicalize() works from the guest
+ 	 * point-of-view.  */
+@@ -392,6 +405,40 @@
+ 	return 0;
+ }
+ 
++/** TAWC: translate_path() with no write intent. */
++int translate_path(Tracee *tracee, char result[PATH_MAX], int dir_fd,
++		const char *user_path, bool deref_final)
++{
++	return translate_path_ex(tracee, result, dir_fd, user_path, deref_final, false);
++}
++
++/**
++ * TAWC: does @fd name a path inside a read-only binding? Used for the
++ * fd-based metadata syscalls (fchmod/fchown/futimens) that have no path
++ * argument to translate.
++ */
++bool fd_is_in_ro_binding(Tracee *tracee, int fd)
++{
++	char host_path[PATH_MAX];
++	char guest_path[PATH_MAX];
++	const Binding *binding;
++	int status;
++
++	status = readlink_proc_pid_fd(tracee->pid, fd, host_path);
++	if (status < 0)
++		return false;
++	if (host_path[0] != '/')
++		return false;
++
++	strcpy(guest_path, host_path);
++	status = detranslate_path(tracee, guest_path, NULL);
++	if (status < 0)
++		return false;
++
++	binding = get_binding(tracee, GUEST, guest_path);
++	return binding != NULL && binding->read_only;
++}
++
+ /**
+  * Remove/substitute the leading part of a "translated" @path.  It
+  * returns 0 if no transformation is required (ie. symmetric binding),
+--- a/src/path/path.h
++++ b/src/path/path.h
+@@ -78,6 +78,13 @@
+ 
+ extern int translate_path(Tracee *tracee, char host_path[PATH_MAX],
+ 			int dir_fd, const char *guest_path, bool deref_final);
++/* TAWC: like translate_path(), but reject writes that land in a
++ * read-only binding (-b src:dst:ro). */
++extern int translate_path_ex(Tracee *tracee, char host_path[PATH_MAX],
++			int dir_fd, const char *guest_path, bool deref_final,
++			bool write);
++/* TAWC: true when fd names a file inside a read-only binding. */
++extern bool fd_is_in_ro_binding(Tracee *tracee, int fd);
+ 
+ extern int detranslate_path(Tracee *tracee, char path[PATH_MAX], const char t_referrer[PATH_MAX]);
+ extern bool belongs_to_guestfs(const Tracee *tracee, const char *path);
+--- a/src/syscall/enter.c
++++ b/src/syscall/enter.c
+@@ -54,7 +54,8 @@
+  * @type. This function returns -errno if an error occured, otherwise
+  * 0.
+  */
+-static int translate_path2(Tracee *tracee, int dir_fd, char path[PATH_MAX], Reg reg, Type type)
++static int translate_path2_ex(Tracee *tracee, int dir_fd, char path[PATH_MAX],
++			      Reg reg, Type type, bool write)
+ {
+ 	char new_path[PATH_MAX];
+ 	int status;
+@@ -64,17 +65,29 @@
+ 		return 0;
+ 
+ 	/* Translate the original path. */
+-	status = translate_path(tracee, new_path, dir_fd, path, type != SYMLINK);
++	status = translate_path_ex(tracee, new_path, dir_fd, path, type != SYMLINK, write);
+ 	if (status < 0)
+ 		return status;
+ 
+ 	return set_sysarg_path(tracee, new_path, reg);
+ }
+ 
++static int translate_path2(Tracee *tracee, int dir_fd, char path[PATH_MAX], Reg reg, Type type)
++{
++	return translate_path2_ex(tracee, dir_fd, path, reg, type, false);
++}
++
++/** TAWC: path2 variant for a syscall that writes through @path. */
++static int translate_path2_write(Tracee *tracee, int dir_fd, char path[PATH_MAX],
++				 Reg reg, Type type)
++{
++	return translate_path2_ex(tracee, dir_fd, path, reg, type, true);
++}
++
+ /**
+  * A helper, see the comment of the function above.
+  */
+-static int translate_sysarg(Tracee *tracee, Reg reg, Type type)
++static int translate_sysarg_ex(Tracee *tracee, Reg reg, Type type, bool write)
+ {
+ 	char old_path[PATH_MAX];
+ 	int status;
+@@ -84,7 +97,24 @@
+ 	if (status < 0)
+ 		return status;
+ 
+-	return translate_path2(tracee, AT_FDCWD, old_path, reg, type);
++	return translate_path2_ex(tracee, AT_FDCWD, old_path, reg, type, write);
++}
++
++static int translate_sysarg(Tracee *tracee, Reg reg, Type type)
++{
++	return translate_sysarg_ex(tracee, reg, type, false);
++}
++
++/** TAWC: sysarg variant for a syscall that writes through @reg. */
++static int translate_sysarg_write(Tracee *tracee, Reg reg, Type type)
++{
++	return translate_sysarg_ex(tracee, reg, type, true);
++}
++
++/** TAWC: true when open/openat flags imply a write. */
++static bool open_flags_write(word_t flags)
++{
++	return (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) != 0;
+ }
+ 
+ /**
+@@ -380,47 +410,52 @@
+ 
+ 	case PR_access:
+ 	case PR_acct:
+-	case PR_chmod:
+-	case PR_chown:
+-	case PR_chown32:
+ 	case PR_chroot:
+ 	case PR_getxattr:
+ 	case PR_listxattr:
+-	case PR_mknod:
+ 	case PR_oldstat:
+-	case PR_creat:
+-	case PR_removexattr:
+-	case PR_setxattr:
+ 	case PR_stat:
+ 	case PR_stat64:
+ 	case PR_statfs:
+ 	case PR_statfs64:
+ 	case PR_swapoff:
+ 	case PR_swapon:
+-	case PR_truncate:
+-	case PR_truncate64:
+ 	case PR_umount:
+ 	case PR_umount2:
+ 	case PR_uselib:
++		status = translate_sysarg(tracee, SYSARG_1, REGULAR);
++		break;
++
++	/* TAWC: path-writing syscalls; reject read-only binds. */
++	case PR_chmod:
++	case PR_chown:
++	case PR_chown32:
++	case PR_creat:
++	case PR_mknod:
++	case PR_removexattr:
++	case PR_setxattr:
++	case PR_truncate:
++	case PR_truncate64:
+ 	case PR_utime:
+ 	case PR_utimes:
+-		status = translate_sysarg(tracee, SYSARG_1, REGULAR);
++		status = translate_sysarg_write(tracee, SYSARG_1, REGULAR);
+ 		break;
+ 
+ 	case PR_open:
+ 		flags = peek_reg(tracee, CURRENT, SYSARG_2);
++		{
++			bool write = open_flags_write(flags);
+ 
+-		if (   ((flags & O_NOFOLLOW) != 0)
+-		    || ((flags & O_EXCL) != 0 && (flags & O_CREAT) != 0))
+-			status = translate_sysarg(tracee, SYSARG_1, SYMLINK);
+-		else
+-			status = translate_sysarg(tracee, SYSARG_1, REGULAR);
++			if (   ((flags & O_NOFOLLOW) != 0)
++			    || ((flags & O_EXCL) != 0 && (flags & O_CREAT) != 0))
++				status = translate_sysarg_ex(tracee, SYSARG_1, SYMLINK, write);
++			else
++				status = translate_sysarg_ex(tracee, SYSARG_1, REGULAR, write);
++		}
+ 		break;
+ 
+-	case PR_fchownat:
+ 	case PR_fstatat64:
+ 	case PR_newfstatat:
+-	case PR_utimensat:
+ 	case PR_name_to_handle_at:
+ 		dirfd = peek_reg(tracee, CURRENT, SYSARG_1);
+ 
+@@ -428,8 +463,7 @@
+ 		if (status < 0)
+ 			break;
+ 
+-		flags = (  syscall_number == PR_fchownat
+-			|| syscall_number == PR_name_to_handle_at)
++		flags = (syscall_number == PR_name_to_handle_at)
+ 			? peek_reg(tracee, CURRENT, SYSARG_5)
+ 			: peek_reg(tracee, CURRENT, SYSARG_4);
+ 
+@@ -439,9 +473,44 @@
+ 			status = translate_path2(tracee, dirfd, path, SYSARG_2, REGULAR);
+ 		break;
+ 
+-	case PR_fchmodat:
++	/* TAWC: fchownat/utimensat write through the path; the NULL-path
++	 * form addresses an fd directly. */
++	case PR_fchownat:
++	case PR_utimensat:
++		dirfd = peek_reg(tracee, CURRENT, SYSARG_1);
++		if (peek_reg(tracee, CURRENT, SYSARG_2) == 0) {
++			if (fd_is_in_ro_binding(tracee, dirfd))
++				status = -EROFS;
++			break;
++		}
++
++		status = get_sysarg_path(tracee, path, SYSARG_2);
++		if (status < 0)
++			break;
++
++		flags = (syscall_number == PR_fchownat)
++			? peek_reg(tracee, CURRENT, SYSARG_5)
++			: peek_reg(tracee, CURRENT, SYSARG_4);
++
++		if ((flags & AT_SYMLINK_NOFOLLOW) != 0)
++			status = translate_path2_write(tracee, dirfd, path, SYSARG_2, SYMLINK);
++		else
++			status = translate_path2_write(tracee, dirfd, path, SYSARG_2, REGULAR);
++		break;
++
+ 	case PR_faccessat:
+ 	case PR_faccessat2:
++		dirfd = peek_reg(tracee, CURRENT, SYSARG_1);
++
++		status = get_sysarg_path(tracee, path, SYSARG_2);
++		if (status < 0)
++			break;
++
++		status = translate_path2(tracee, dirfd, path, SYSARG_2, REGULAR);
++		break;
++
++	/* TAWC: these write through SYSARG_2. */
++	case PR_fchmodat:
+ 	case PR_futimesat:
+ 	case PR_mknodat:
+ 		dirfd = peek_reg(tracee, CURRENT, SYSARG_1);
+@@ -450,7 +519,12 @@
+ 		if (status < 0)
+ 			break;
+ 
+-		status = translate_path2(tracee, dirfd, path, SYSARG_2, REGULAR);
++		/* fchmodat(fd, "", AT_EMPTY_PATH) has no path. */
++		if (path[0] == '\0') {
++			status = fd_is_in_ro_binding(tracee, dirfd) ? -EROFS : 0;
++			break;
++		}
++		status = translate_path2_write(tracee, dirfd, path, SYSARG_2, REGULAR);
+ 		break;
+ 
+ 	case PR_inotify_add_watch:
+@@ -463,19 +537,23 @@
+ 		break;
+ 
+ 	case PR_readlink:
+-	case PR_lchown:
+-	case PR_lchown32:
+ 	case PR_lgetxattr:
+ 	case PR_llistxattr:
+-	case PR_lremovexattr:
+-	case PR_lsetxattr:
+ 	case PR_lstat:
+ 	case PR_lstat64:
+ 	case PR_oldlstat:
++		status = translate_sysarg(tracee, SYSARG_1, SYMLINK);
++		break;
++
++	/* TAWC: l* write syscalls and directory entry changes. */
++	case PR_lchown:
++	case PR_lchown32:
++	case PR_lremovexattr:
++	case PR_lsetxattr:
+ 	case PR_unlink:
+ 	case PR_rmdir:
+ 	case PR_mkdir:
+-		status = translate_sysarg(tracee, SYSARG_1, SYMLINK);
++		status = translate_sysarg_write(tracee, SYSARG_1, SYMLINK);
+ 		break;
+ 
+ 	case PR_pivot_root:
+@@ -506,7 +584,7 @@
+ 		if (status < 0)
+ 			break;
+ 
+-		status = translate_path2(tracee, newdirfd, newpath, SYSARG_4, SYMLINK);
++		status = translate_path2_write(tracee, newdirfd, newpath, SYSARG_4, SYMLINK);
+ 		break;
+ 
+ 	case PR_mount:
+@@ -527,19 +605,32 @@
+ 	case PR_openat:
+ 		dirfd = peek_reg(tracee, CURRENT, SYSARG_1);
+ 		flags = peek_reg(tracee, CURRENT, SYSARG_3);
++		{
++			bool write = open_flags_write(flags);
++
++			status = get_sysarg_path(tracee, path, SYSARG_2);
++			if (status < 0)
++				break;
++
++			if (   ((flags & O_NOFOLLOW) != 0)
++			    || ((flags & O_EXCL) != 0 && (flags & O_CREAT) != 0))
++				status = translate_path2_ex(tracee, dirfd, path, SYSARG_2, SYMLINK, write);
++			else
++				status = translate_path2_ex(tracee, dirfd, path, SYSARG_2, REGULAR, write);
++		}
++		break;
++
++	case PR_readlinkat:
++		dirfd = peek_reg(tracee, CURRENT, SYSARG_1);
+ 
+ 		status = get_sysarg_path(tracee, path, SYSARG_2);
+ 		if (status < 0)
+ 			break;
+ 
+-		if (   ((flags & O_NOFOLLOW) != 0)
+-			|| ((flags & O_EXCL) != 0 && (flags & O_CREAT) != 0))
+-			status = translate_path2(tracee, dirfd, path, SYSARG_2, SYMLINK);
+-		else
+-			status = translate_path2(tracee, dirfd, path, SYSARG_2, REGULAR);
++		status = translate_path2(tracee, dirfd, path, SYSARG_2, SYMLINK);
+ 		break;
+ 
+-	case PR_readlinkat:
++	/* TAWC: unlinkat/mkdirat write through SYSARG_2. */
+ 	case PR_unlinkat:
+ 	case PR_mkdirat:
+ 		dirfd = peek_reg(tracee, CURRENT, SYSARG_1);
+@@ -548,16 +639,16 @@
+ 		if (status < 0)
+ 			break;
+ 
+-		status = translate_path2(tracee, dirfd, path, SYSARG_2, SYMLINK);
++		status = translate_path2_write(tracee, dirfd, path, SYSARG_2, SYMLINK);
+ 		break;
+ 
+ 	case PR_link:
+ 	case PR_rename:
+-		status = translate_sysarg(tracee, SYSARG_1, SYMLINK);
++		status = translate_sysarg_write(tracee, SYSARG_1, SYMLINK);
+ 		if (status < 0)
+ 			break;
+ 
+-		status = translate_sysarg(tracee, SYSARG_2, SYMLINK);
++		status = translate_sysarg_write(tracee, SYSARG_2, SYMLINK);
+ 		break;
+ 
+ 	case PR_renameat:
+@@ -573,15 +664,15 @@
+ 		if (status < 0)
+ 			break;
+ 
+-		status = translate_path2(tracee, olddirfd, oldpath, SYSARG_2, SYMLINK);
++		status = translate_path2_write(tracee, olddirfd, oldpath, SYSARG_2, SYMLINK);
+ 		if (status < 0)
+ 			break;
+ 
+-		status = translate_path2(tracee, newdirfd, newpath, SYSARG_4, SYMLINK);
++		status = translate_path2_write(tracee, newdirfd, newpath, SYSARG_4, SYMLINK);
+ 		break;
+ 
+ 	case PR_symlink:
+-		status = translate_sysarg(tracee, SYSARG_2, SYMLINK);
++		status = translate_sysarg_write(tracee, SYSARG_2, SYMLINK);
+ 		break;
+ 
+ 	case PR_symlinkat:
+@@ -591,7 +682,7 @@
+ 		if (status < 0)
+ 			break;
+ 
+-		status = translate_path2(tracee, newdirfd, newpath, SYSARG_3, SYMLINK);
++		status = translate_path2_write(tracee, newdirfd, newpath, SYSARG_3, SYMLINK);
+ 		break;
+ 
+ 	case PR_statx:
+@@ -619,6 +710,18 @@
+ 		}
+ 		break;
+ 
++/* TAWC: fd-based metadata writes in a read-only bind. The data
++	 * syscalls (write/ftruncate) need a writable fd, which open()
++	 * already refuses; fchmod/fchown can operate on a read-only fd. */
++	case PR_fchmod:
++	case PR_fchown:
++	case PR_fchown32:
++	case PR_fsetxattr:
++	case PR_fremovexattr:
++		if (fd_is_in_ro_binding(tracee, peek_reg(tracee, CURRENT, SYSARG_1)))
++			status = -EROFS;
++		break;
++
+ #ifdef __ANDROID__
+ 	case PR_ioctl:
+ 		/* Using literal value because Termux build system patches TCSAFLUSH */
+--- a/src/syscall/socket.c
++++ b/src/syscall/socket.c
+@@ -133,7 +133,7 @@
+ 			return -EINVAL;
+ 
+ 		/* Bing the guest path to a shorter host path.  */
+-		binding = insort_binding3(tracee, tracee->ctx, shorter_host_path, user_path);
++		binding = insort_binding3(tracee, tracee->ctx, shorter_host_path, user_path, false);
+ 		if (binding == NULL)
+ 			return -EINVAL;
+ 

@@ -257,7 +257,6 @@
     <string name="install_reject_bootstrap_disabled">bootstrap flavor \'%1$s\' for %2$s is not shipped by this build (debug builds only)</string>
     <string name="install_reject_bootstrap_method">bootstrap flavor \'%1$s\' requires the tawcroot method (got \'%2$s\')</string>
     <string name="install_reject_bad_external_binds">invalid externalBinds: %1$s</string>
-    <string name="install_reject_external_binds_method">external binds require the tawcroot method (got \'%1$s\')</string>
     <string name="install_cancel_title">Cancel install of \'%1$s\'?</string>
     <string name="install_cancel_message">Cancelling will stop the install and remove the partially extracted rootfs at\n%1$s.\nNothing of yours has been written there yet, so no data will be lost.</string>
     <string name="install_cancel_confirm">Cancel install</string>
@@ -295,7 +294,6 @@
     <string name="export_reject_no_target">no export target</string>
     <string name="export_reject_missing">no such distro</string>
     <string name="export_reject_state">distro is %1$s; only ready distros can be exported</string>
-    <string name="export_reject_method">only tawcroot distros can be exported (got \'%1$s\')</string>
     <string name="import_reject_no_source">no archive to import</string>
     <string name="import_reject_dir_exists">a directory for this id already exists</string>
     <string name="export_progress_stopping">Stopping programs&#8230;</string>
@@ -323,9 +321,7 @@
     <string name="convert_reject_same">This distro already uses %1$s.</string>
     <string name="convert_reject_disabled">%1$s is not enabled in this build.</string>
     <string name="convert_reject_unavailable">%1$s is not available on this device.</string>
-    <string name="convert_reject_external_binds">proot does not support external file access (binds). Remove them in Manage binds first.</string>
     <string name="convert_reject_packages">The packages bootstrap flavor cannot be converted to proot.</string>
-    <string name="convert_reject_external_binds_chroot">chroot does not support external file access (binds). Remove them in Manage binds first.</string>
     <string name="convert_reject_packages_chroot">The packages bootstrap flavor can only stay on tawcroot.</string>
     <string name="convert_reject_root_unavailable">root (su) is unavailable, so a chroot installation cannot be converted without it.</string>
     <string name="convert_reject_missing_target">No target method was given.</string>

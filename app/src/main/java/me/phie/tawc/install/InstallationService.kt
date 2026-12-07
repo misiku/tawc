@@ -438,10 +438,6 @@ class InstallationService : Service() {
                 rejectInstall(id, getString(R.string.install_reject_bad_external_binds, e.message ?: ""))
                 return
             }
-            if (parsed.isNotEmpty() && method.key != TawcrootMethod.KEY) {
-                rejectInstall(id, getString(R.string.install_reject_external_binds_method, method.key))
-                return
-            }
             val problem = parsed.firstNotNullOfOrNull { it.validationError() }
                 ?: if (parsed.size > ExternalBind.MAX_BINDS) {
                     "too many binds (${parsed.size} > ${ExternalBind.MAX_BINDS})"
@@ -455,6 +451,16 @@ class InstallationService : Service() {
             if (problem != null) {
                 rejectInstall(id, getString(R.string.install_reject_bad_external_binds, problem))
                 return
+            }
+            if (method.key == ChrootMethod.KEY) {
+                ChrootMounter.externalBindConflict(parsed)?.let {
+                    rejectInstall(id, getString(R.string.install_reject_bad_external_binds, it))
+                    return
+                }
+                ChrootMounter.hostBindProblem(store.rootfsDir(id), parsed)?.let {
+                    rejectInstall(id, getString(R.string.install_reject_bad_external_binds, it))
+                    return
+                }
             }
             externalBinds = parsed
         } else {
@@ -808,8 +814,6 @@ class InstallationService : Service() {
                     inst == null -> getString(R.string.export_reject_missing)
                     inst.state != Installation.State.READY ->
                         getString(R.string.export_reject_state, stateLabel(inst.state))
-                    inst.method != TawcrootMethod.KEY ->
-                        getString(R.string.export_reject_method, inst.method)
                     else -> null
                 }
             }

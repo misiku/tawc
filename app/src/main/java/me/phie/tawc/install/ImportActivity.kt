@@ -139,7 +139,7 @@ class ImportActivity : AppCompatActivity() {
         val header = scan.header
         // The settings that travel: an export's, or a damaged one's if
         // its metadata parsed.
-        val meta = header?.metadata ?: scan.metadata?.takeIf { it.method == TawcrootMethod.KEY }
+        val meta = header?.metadata ?: scan.metadata?.takeIf { EnabledMethods.isEnabled(it.method) }
         val facts = scan.facts
         val known = meta != null && DistroImporter.knownDistro(meta.distro, hostAbi)
         val pad = pad()

@@ -79,12 +79,14 @@ app placed are app-owned, files created inside by root processes are
 root-owned — which is harmless while it runs as root.
 
 Rejected: non-READY slots, same method, a target this build doesn't
-ship or can't run, proot/chroot as target with external binds (neither
-has a bind primitive) or with the debug `packages` bootstrap flavor,
-and a chroot source when `su` is unavailable (the chown back to the
-app uid needs root). Export stays tawcroot-only; convert to tawcroot
-first if needed. Conversion does not change [Installation.State] — a
-failure or cancel leaves the slot READY on its original method.
+ship or can't run, a chroot target whose external binds overlap a
+built-in mount or each other (real mounts can't represent nesting;
+see notes/external-binds.md), a proot/chroot target with the debug
+`packages` bootstrap flavor, and a chroot source when `su` is
+unavailable (the chown back to the app uid needs root). External binds
+otherwise travel across the conversion. Conversion does not change
+[Installation.State] — a failure or cancel leaves the slot READY on
+its original method.
 
 ## On-disk layout
 
@@ -565,12 +567,13 @@ uninstall again.
 ## Export / import
 
 Move a working distro to another phone (e.g. across a factory reset)
-or into another build (a different application id). Tawcroot only —
-the release method; chroot is debug-only and proot isn't worth the
-matrix. UI: **Export** on distro info (READY tawcroot only),
-**Import from tarball** at the top of the install form. Broker: `export` / `import` actions (notes/exec-broker.md).
-The same import also takes any plain Linux rootfs tarball (*Custom
-distros* below).
+or into another build (a different application id). Every method is
+exportable; the archive records the source method and import requires
+that method to be enabled in the target build. UI: **Export** on
+distro info (READY), **Import from tarball** at the top of the
+install form. Broker: `export` / `import` actions
+(notes/exec-broker.md). The same import also takes any plain Linux
+rootfs tarball (*Custom distros* below).
 
 **Format** (`DistroArchive.kt`): a zstd-compressed POSIX/PAX tar,
 inspectable with `tar --zstd -tf`. Suggested name
@@ -618,16 +621,18 @@ digest, and are restored best-effort. Files/dirs lacking owner r/rx are briefly
 chmod'd to read them, then restored.
 
 **Quiesce** (`DistroExporter`): mark the id in `DistroBusy` (in-memory;
-every tawcroot spawn checks it in `TawcrootMethod.prepareSpawn` and
-fails with "is being exported"), stop remote access and the distro's
+every spawn method checks it), stop remote access and the distro's
 terminals, kill guests with `ProcessScanner.killAllInRootfs`, then one
 `/bin/true` spawn (`TawcrootMethod.runNoop`, no shell profile, no user
 binds) so the link store replays any crash journal. A remaining
 `tawcroot/intent` fails the export: it records this app's host-real
-paths. Busy is cleared in `finally`.
+paths. A chroot slot then unmounts leaked binds and
+chowns+relabels the install tree to the app uid, because guest root
+processes can leave files the archive walk cannot read (see
+[chroot.md](chroot.md)). Busy is cleared in `finally`.
 
 **Export job** (`JobKind.EXPORT`, FGS `dataSync`, cancellable): gate
-READY + tawcroot + no other job; writes through `ZstdOutputStream`
+READY + no other job; writes through `ZstdOutputStream`
 (level 3, workers = cores/2 when the zstd-jni build supports it). The
 slot is never modified. Failure, cancel or the Android 15+ `dataSync`
 FGS timeout deletes a partial SAF document. **Delete after export**
@@ -638,8 +643,9 @@ pass.
 **Import job** (`JobKind.IMPORT`) is an install variant: same empty-slot
 gate, INSTALLING → READY | FAILED, cancel → FAILED → auto-uninstall.
 For a well-framed export `DistroImporter` reads the manifest + metadata
-(refusing a non-tawcroot method or an arch other than this phone's; an
-unknown distro key — a newer app's distro, or `custom` — just logs),
+(refusing a method this build doesn't enable, or an arch other than
+this phone's; an unknown distro key — a newer app's distro, or
+`custom` — just logs),
 writes the rewritten record (`rewrite`: new
 id/label, `tawcStamp` null to force a `TawcInstaller` refresh against
 the old `tawcInstalls` dests, binds/ando/legacy launcher fields/
@@ -819,8 +825,9 @@ App-shipped files inside the rootfs split two ways:
   (`TawcrootMethod.assetBinds`, `-b <filesDir>/<name>:<guest dir>:ro`).
   Saves ~30 MB per arm64 install, drops the per-upgrade copy churn,
   and makes the guest unable to corrupt its own GPU stack (writes get
-  `EROFS`). proot and chroot still get copies — proot has no RO bind
-  primitive.
+  `EROFS`). proot and chroot still get copies; all methods now support
+  read-only user binds (proot via patch 08, chroot via real mounts),
+  but moving these whole-dir assets to binds is a separate change.
 - **Everything else** — copied under every method. The glvnd vendor
   JSON (`/usr/share/glvnd/egl_vendor.d/00_libhybris.json`), the
   `/usr/lib/hybris-vulkan-only/libvulkan.so.1` symlink, the ando
@@ -838,12 +845,13 @@ Two properties decide which side a file lands on:
    bind would shadow files the distro package (e.g. libglvnd) wants
    to ship there, breaking package install. So anything that has to
    coexist with distro siblings stays a copy.
-2. **RO binds exist only in tawcroot** — `-b SRC:DST:ro`, enforced
-   centrally at the translation layer
-   (notes/tawcroot/path-translation.md §"Read-only binds"). Without
-   RO, a rootfs could write through the bind into shared host state,
-   which is why proot/chroot keep copies (per-rootfs-owned, so one
-   rootfs clobbering them affects nothing else).
+2. **RO binds are available to every method** — tawcroot/proot emit
+   `-b SRC:DST:ro` (tawcroot enforces it at path translation, proot
+   via `deps/proot-patches/08-bind-ro.patch`), chroot remounts its
+   real bind tree `ro`. The GPU asset dirs still use copies on
+   proot/chroot because their per-method manifest already owns them;
+   consolidating them into binds is a separate change, not an RO
+   limitation.
 
 Mechanics of the split: `TawcInstallProvider.entries(context,
 methodKey)` gets the install's `Installation.method`, and the three

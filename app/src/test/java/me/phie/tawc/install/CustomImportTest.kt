@@ -379,10 +379,19 @@ class CustomImportTest {
         assertEquals(Installation.DISTRO_CUSTOM, unknown.distro)
         assertTrue(unknown.andoEnabled)
         assertEquals("Alpine Linux v3.20", unknown.osName)
-        // Not tawcroot: settings don't carry.
+        // Enabled non-tawcroot methods keep their settings and method.
         val proot = DistroImporter.looseRecord(target, meta.copy(method = "proot"), null, alpineFacts) { _, _ -> true }
-        assertEquals(Installation.DISTRO_CUSTOM, proot.distro)
-        assertFalse(proot.andoEnabled)
+        assertEquals("arch", proot.distro)
+        assertEquals("proot", proot.method)
+        assertTrue(proot.andoEnabled)
+        // A method this build doesn't ship falls back to custom tawcroot.
+        val disabled = DistroImporter.looseRecord(
+            target, meta.copy(method = "chroot"), null, alpineFacts,
+            enabled = { it != "chroot" }, known = { _, _ -> true },
+        )
+        assertEquals(Installation.DISTRO_CUSTOM, disabled.distro)
+        assertEquals(TawcrootMethod.KEY, disabled.method)
+        assertFalse(disabled.andoEnabled)
     }
 
     @Test

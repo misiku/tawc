@@ -59,10 +59,17 @@ internal object DistroImporter {
 
     /** Why the export [h] can't be imported on a [hostAbi] phone, or
      *  null. An unknown distro key is fine (a newer app's distro, or a
-     *  custom one); only method and arch matter. */
-    fun incompatibility(h: Header, hostAbi: String): String? {
+     *  custom one); method (must be enabled in this build) and arch
+     *  matter. */
+    fun incompatibility(
+        h: Header,
+        hostAbi: String,
+        enabled: (String) -> Boolean = EnabledMethods::isEnabled,
+    ): String? {
         val m = h.metadata
-        if (m.method != TawcrootMethod.KEY) return "only tawcroot exports can be imported (method: ${m.method})"
+        if (!enabled(m.method)) {
+            return "this build can't run '${m.method}' distros"
+        }
         if (m.arch != hostAbi) {
             return "${m.distro} for ${RootfsFacts.linuxArch(m.arch)} can't run on this " +
                 "${RootfsFacts.linuxArch(hostAbi)} phone"
@@ -124,9 +131,13 @@ internal object DistroImporter {
         metadata: Installation?,
         manifest: DistroArchive.Manifest?,
         facts: RootfsFacts?,
+        enabled: (String) -> Boolean = EnabledMethods::isEnabled,
         known: (String, String) -> Boolean = ::knownDistro,
     ): Installation {
-        if (metadata != null && metadata.method == TawcrootMethod.KEY) {
+        if (metadata != null &&
+            metadata.method in MethodConverter.METHODS &&
+            enabled(metadata.method)
+        ) {
             val r = rewrite(
                 metadata, t.id, t.label ?: metadata.label, manifest?.sourcePackage.orEmpty(), t.nowMillis,
                 t.allFilesDeclared,

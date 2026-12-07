@@ -57,6 +57,26 @@ empty slot). Mount cleanup belongs to the uninstall path
 ([RootfsCleaner]); see *Uninstall pipeline* in
 [notes/installation.md](installation.md).
 
+External binds join the same script after the built-in mounts:
+`mount -o rbind <host> $ROOTFS<guest>`. Android's toybox mount cannot
+set a per-mount read-only flag (`remount,bind,ro` is ignored/errors and
+`bind,ro` degrades to rw), so read-only binds get a second step: a
+small `chroot $ROOTFS /bin/sh` prelude runs the distro's own mount and
+remounts every mount in the rbind tree `remount,bind,ro`. That requires
+the guest to have `mount` and `awk` (all supported distros do); failure
+aborts the spawn rather than silently leaving the bind writable.
+Because these are real mounts, a bind target may not overlap a
+built-in mount or another bind, and may not resolve through a symlink;
+the checks live in [ChrootMounter] and run at spawn, install,
+conversion and bind-edit time. A target must also not sit inside the
+host source: `rbind`ing `/` (or `/data`) into the rootfs would include
+the rootfs itself and recurse — this bricked USB/system_server on the
+test device. `/` is mounted non-recursively instead; other ancestors
+are rejected. The private `unshare -m` means they
+exist only for that shell, so a guest crash cannot leak them past the
+entry. `RootfsCleaner` still unmounts defensively and re-checks the
+mount gate before deleting.
+
 `ChrootMounter.unmount` `realpath`s the rootfs before scanning
 `/proc/mounts`, because Kotlin's `File.absolutePath` returns the
 `/data/user/0/...` symlink form while `/proc/mounts` reports the
@@ -84,9 +104,11 @@ builds don't ship chroot). `MethodConverter`:
   the app-domain guest is denied access after the flip (Chromium's
   `SingletonLock` readlink returned EACCES). This needs root; without
   `su` the conversion is rejected.
-- Conversion to chroot is rejected when the slot has external binds
-  (chroot has no bind primitive) or the debug `packages` bootstrap
-  flavor (tawcroot-only).
+- Conversion to chroot carries external binds; it is rejected only
+  when the binds overlap a built-in mount or each other (real mounts
+  can't create nested mountpoints without writing into a host source;
+  see notes/external-binds.md) or the slot uses the debug `packages`
+  bootstrap flavor (tawcroot-only).
 - `ChrootMethod.startInside` now calls `DistroBusy.check`, so a
   conversion can't race a newly spawned chroot guest.
 
@@ -99,6 +121,13 @@ the later chroot→tawcroot chown is a no-op. The trigger is a cheap
 stat of the rootfs top dir and `/root` (either being root-owned means
 the tree hasn't been handed over yet); after migration it is one stat
 on later app starts.
+
+Exporting a chroot slot needs the same normalization: after quiescing,
+`DistroExporter` unmounts leaked binds and calls the same
+`AppOwnership.chownTreeToApp`, because guest root processes can leave
+root-owned files or su-domain labels the app-uid archive walk cannot
+read. chroot itself keeps working after the chown (it runs as uid 0),
+and the archive format is method-agnostic.
 
 ## GUI clients
 

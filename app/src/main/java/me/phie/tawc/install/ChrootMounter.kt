@@ -1,6 +1,8 @@
 package me.phie.tawc.install
 
 import android.os.Build
+import java.io.File
+import java.io.IOException
 
 /**
  * Bind-mount setup / teardown for a chroot installation.
@@ -40,8 +42,13 @@ object ChrootMounter {
      * `ROOTFS`, `MOUNTS`, `is_mounted`, and `mount_if_needed` defined for
      * the rest of the script to use.
      */
-    fun mountScript(rootfs: String, tawcShare: String, andoHostDir: String? = null): String {
-        val emulator = isEmulator
+    fun mountScript(
+        rootfs: String,
+        tawcShare: String,
+        andoHostDir: String? = null,
+        externalBinds: List<ExternalBind> = emptyList(),
+        emulator: Boolean = isEmulator,
+    ): String {
         val guestShare = TawcrootMethod.GUEST_TAWC_SHARE_DIR
 
         val sb = StringBuilder()
@@ -52,6 +59,13 @@ object ChrootMounter {
                 echo "ERROR: rootfs not found: ${'$'}ROOTFS" >&2
                 exit 1
             fi
+
+            # /data/user/0 is a symlink to /data/data; mountinfo and
+            # /proc/mounts report the canonical form. Resolve once so
+            # mount_if_needed and the external-bind remount matcher see
+            # the same paths the kernel does.
+            ROOTFS=${'$'}(realpath "${'$'}ROOTFS" 2>/dev/null || echo "${'$'}ROOTFS")
+            export ROOTFS
 
             mkdir -p "${'$'}ROOTFS/dev" "${'$'}ROOTFS/dev/pts" "${'$'}ROOTFS/proc" "${'$'}ROOTFS/sys"
 
@@ -171,7 +185,182 @@ object ChrootMounter {
                 """.trimIndent()
             )
         }
+        if (externalBinds.isNotEmpty()) {
+            sb.appendLine(
+                """
+                # User-configured external binds (notes/external-binds.md).
+                # Real mounts in this private namespace, so they vanish with
+                # the shell. rbind includes host submounts (Android/data,
+                # obb, …), matching what proot/tawcroot expose.
+                """.trimIndent()
+            )
+            // Android's toybox mount cannot set a per-mount read-only flag:
+            // remount,bind,ro is ignored/errors and bind,ro degrades to
+            // rw. Mount every bind rw with toybox, then use the distro's
+            // own mount (util-linux/busybox) inside the chroot to remount
+            // each read-only bind's whole rbind tree ro. This also avoids
+            // a second recursive bind, which trips over Android's
+            // symlinked mountpoints (e.g. /data/user).
+            val roBinds = externalBinds.filter { it.readOnly }
+
+            for (bind in externalBinds) {
+                val guest = bind.guestPath.trimEnd('/')
+                // A recursive bind of / (or any ancestor of the
+                // rootfs) would include the rootfs itself and recurse
+                // into the mount we are creating. For / use a plain
+                // (non-recursive) bind: the target then shows the root
+                // mount's directories without host submounts.
+                val recursive = !isRootHost(bind.hostPath)
+                sb.appendLine("BIND_DST=\"\$ROOTFS\"${Sh.quote(guest)}")
+                sb.appendLine("mkdir -p \"\$BIND_DST\"")
+                sb.appendLine("BIND_DST=${'$'}(realpath \"\$BIND_DST\" 2>/dev/null || echo \"\$BIND_DST\")")
+                sb.appendLine(
+                    "mount -o ${if (recursive) "rbind" else "bind"} " +
+                        "${Sh.quote(bind.hostPath)} \"\$BIND_DST\""
+                )
+            }
+
+            if (roBinds.isNotEmpty()) {
+                sb.appendLine("chroot \"\$ROOTFS\" /bin/sh -s <<'TAWC_RO_BINDS'")
+                sb.appendLine("set -eu")
+                sb.appendLine("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+                for (bind in roBinds) {
+                    val guest = bind.guestPath.trimEnd('/')
+                    sb.appendLine(
+                        "for m in ${'$'}(awk -v d=${Sh.quote(guest)} " +
+                            "'\$5 == d || index(\$5, d \"/\") == 1 {print \$5}' " +
+                            "/proc/self/mountinfo); do"
+                    )
+                    sb.appendLine("  mount -o remount,bind,ro \"\$m\"")
+                    sb.appendLine("done")
+                }
+                sb.appendLine("TAWC_RO_BINDS")
+            }
+        }
         return sb.toString()
+    }
+
+    /**
+     * chroot-only guest paths that real mounts must not overlap. A
+     * user bind over (or under, or around) one of these would either
+     * shadow a built-in mount or make `mkdir -p` write into a mounted
+     * source (the app share dir, /dev, the host system partitions).
+     */
+    private val RESERVED_GUEST_MOUNTS = listOf(
+        "/dev",
+        "/proc",
+        "/sys",
+        TawcrootMethod.GUEST_TAWC_SHARE_DIR,
+        "/tmp/.X11-unix",
+        TawcrootMethod.GUEST_ANDO_DIR,
+        "/apex",
+        "/vendor",
+        "/system",
+        "/system_ext",
+    )
+
+    /**
+     * Why [binds] can't be represented with chroot's real mounts, or
+     * null. Unlike tawcroot/proot (pure path rewrites), chroot creates
+     * the guest mountpoint with `mkdir -p` and hands it to `mount(2)`:
+     * a target under another mount would create directories in that
+     * mount's source, and two nested binds can't both be mounted
+     * without writing into the outer bind's host dir.
+     */
+    fun externalBindConflict(binds: List<ExternalBind>): String? {
+        fun overlaps(a: String, b: String) =
+            a == b || a.startsWith("$b/") || b.startsWith("$a/")
+
+        for (bind in binds) {
+            val guest = bind.guestPath.trimEnd('/')
+            for (reserved in RESERVED_GUEST_MOUNTS) {
+                if (overlaps(guest, reserved)) {
+                    return "chroot cannot bind $guest: it overlaps the built-in mount " +
+                        "$reserved. chroot uses real kernel mounts; choose a path outside " +
+                        "the built-in mount points, or use tawcroot/proot"
+                }
+            }
+        }
+        for (i in binds.indices) {
+            for (j in i + 1 until binds.size) {
+                val a = binds[i].guestPath.trimEnd('/')
+                val b = binds[j].guestPath.trimEnd('/')
+                if (overlaps(a, b)) {
+                    return "chroot cannot bind both $a and $b: nested external binds would " +
+                        "require writing mountpoints into the outer bind's host directory. " +
+                        "Choose non-overlapping guest paths, or use tawcroot/proot"
+                }
+            }
+        }
+        return null
+    }
+
+    /** Canonical host path, or the trimmed input when it can't be resolved. */
+    private fun canonicalHost(hostPath: String): String {
+        val p = try {
+            File(hostPath).canonicalPath
+        } catch (_: IOException) {
+            hostPath
+        }
+        return p.trimEnd('/').ifEmpty { "/" }
+    }
+
+    /** True for a bind whose source is the host root (`/`). */
+    fun isRootHost(hostPath: String): Boolean = canonicalHost(hostPath) == "/"
+
+    /**
+     * Reject a bind whose guest target lies inside its host source.
+     * The rootfs itself lives under `/` (and usually `/data`), so an
+     * `rbind` of `/` or `/data` to a guest path would include the
+     * rootfs and recurse into the very mount being created. The
+     * directory tree can hang the device on later traversal. `/` is
+     * allowed but mounted non-recursively ([isRootHost]); any other
+     * ancestor of the target is refused.
+     */
+    fun hostBindProblem(rootfs: File, binds: List<ExternalBind>): String? {
+        for (bind in binds) {
+            val host = canonicalHost(bind.hostPath)
+            if (host == "/") continue // mounted non-recursively
+            val target = try {
+                File(rootfs, bind.guestPath.trimEnd('/').removePrefix("/")).canonicalPath
+            } catch (e: IOException) {
+                return "chroot cannot bind ${bind.guestPath}: ${e.message}"
+            }
+            if (target == host || target.startsWith("$host/")) {
+                return "chroot cannot bind ${bind.hostPath} at ${bind.guestPath}: the guest target " +
+                    "is inside the host source, so a recursive bind would include the rootfs and loop. " +
+                    "Bind a subdirectory, or use tawcroot/proot"
+            }
+        }
+        return null
+    }
+
+    /**
+     * Reject a guest path that resolves through a symlink to somewhere
+     * other than `<rootfs>/<guest>`. The mount script runs as root and
+     * `mkdir -p`/`mount` follow symlinks, so a rootfs-controlled link
+     * could otherwise create or mount over a path outside the rootfs.
+     */
+    fun guestPathProblem(rootfs: File, binds: List<ExternalBind>): String? {
+        val root = try {
+            rootfs.canonicalPath.trimEnd('/')
+        } catch (e: IOException) {
+            return "chroot cannot bind: rootfs path ${rootfs.absolutePath} is not resolvable: ${e.message}"
+        }
+        for (bind in binds) {
+            val guest = bind.guestPath.trimEnd('/')
+            val lexical = "$root$guest"
+            val resolved = try {
+                File(rootfs, guest.removePrefix("/")).canonicalPath
+            } catch (e: IOException) {
+                return "chroot cannot bind $guest: ${e.message}"
+            }
+            if (resolved != lexical) {
+                return "chroot cannot bind $guest: the guest path resolves to $resolved " +
+                    "(through a symlink); chroot requires a plain directory inside the rootfs"
+            }
+        }
+        return null
     }
 
     /**

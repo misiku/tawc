@@ -274,7 +274,15 @@ class DistroArchiveTest {
         val h = DistroImporter.Header(manifest(), meta)
         assertNull(DistroImporter.incompatibility(h, "arm64-v8a"))
         assertNotNull(DistroImporter.incompatibility(h, "x86_64"))
-        assertNotNull(DistroImporter.incompatibility(h.copy(metadata = meta.copy(method = "proot")), "arm64-v8a"))
+        // Every enabled method can be imported; a method this build
+        // doesn't ship is refused.
+        assertNull(DistroImporter.incompatibility(h.copy(metadata = meta.copy(method = "proot")), "arm64-v8a"))
+        assertNull(DistroImporter.incompatibility(h.copy(metadata = meta.copy(method = "chroot")), "arm64-v8a"))
+        assertNotNull(
+            DistroImporter.incompatibility(
+                h.copy(metadata = meta.copy(method = "proot")), "arm64-v8a",
+            ) { it != "proot" },
+        )
         // A distro this build doesn't know (newer app, custom) passes on arch alone.
         assertNull(DistroImporter.incompatibility(h.copy(metadata = meta.copy(distro = "fedora")), "arm64-v8a"))
         assertNull(DistroImporter.incompatibility(h.copy(metadata = meta.copy(distro = "custom")), "arm64-v8a"))

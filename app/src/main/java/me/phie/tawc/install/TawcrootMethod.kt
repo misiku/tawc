@@ -7,7 +7,6 @@ import me.phie.tawc.GraphicsBackend
 import me.phie.tawc.Settings
 import me.phie.tawc.compositor.CompositorService
 import java.io.File
-import java.io.IOException
 
 /**
  * Rootless implementation of [InstallationMethod] using the
@@ -110,7 +109,7 @@ class TawcrootMethod(context: Context) : InstallationMethod, PtyCapableMethod {
      * bash gets `/bin/sh` ([RootShell.command]).
      */
     override fun startInside(rootfs: String, command: String?, graphics: GraphicsBackend?): Process {
-        val externalBinds = externalBindsFor(rootfs)
+        val externalBinds = ExternalBind.forSpawn(store, rootfs)
         val assetBinds = assetBinds()
         val andoHostDir = store.andoHostDir(rootfs)
         val tmpdir = prepareSpawn(rootfs, assetBinds, externalBinds)
@@ -210,7 +209,7 @@ class TawcrootMethod(context: Context) : InstallationMethod, PtyCapableMethod {
      * from it; the caller owns setsid.
      */
     override fun spawnEnvelope(rootfs: String, graphics: GraphicsBackend?): PtyCapableMethod.SpawnEnvelope {
-        val externalBinds = externalBindsFor(rootfs)
+        val externalBinds = ExternalBind.forSpawn(store, rootfs)
         val assetBinds = assetBinds()
         val andoHostDir = store.andoHostDir(rootfs)
         val tmpdir = prepareSpawn(rootfs, assetBinds, externalBinds)
@@ -326,54 +325,6 @@ class TawcrootMethod(context: Context) : InstallationMethod, PtyCapableMethod {
             shell,
             chdir = false,
         ))
-    }
-
-    /**
-     * The install's configured external binds, validated for spawn.
-     * Resolves the install id from [rootfs]'s on-disk location
-     * (`<distros>/<id>/rootfs`) so every spawn surface — broker
-     * RUNINSIDE, RunCommandOp, the in-app terminal, install pipeline
-     * steps — picks the binds up without threading [Installation]
-     * through their call chains. A rootfs outside the store (shouldn't
-     * happen in practice) has no metadata and gets no external binds.
-     *
-     * Fail closed (notes/external-binds.md): a structurally bad bind, a
-     * missing host dir, or a revoked all-files grant refuses the spawn
-     * with an actionable error instead of silently launching without
-     * the bind — a session writing "into shared storage" that actually
-     * lands in an app-private stand-in dir would be data loss at
-     * uninstall time.
-     */
-    private fun externalBindsFor(rootfs: String): List<ExternalBind> {
-        val id = store.idForRootfs(rootfs) ?: return emptyList()
-        val binds = store.load(id)?.externalBinds ?: emptyList()
-        for (bind in binds) {
-            bind.validationError()?.let {
-                throw IOException("external bind ${bind.guestPath}: $it (edit it under Manage binds)")
-            }
-            // Grant check first: without it, even stat on shared
-            // storage can fail and the missing-dir error would
-            // misdiagnose a revoked grant as a deleted directory.
-            if (AllFilesAccess.requiresGrant(bind.hostPath) && !AllFilesAccess.granted()) {
-                throw IOException(
-                    "external bind ${bind.guestPath}: ${bind.hostPath} needs all-files access; " +
-                        "grant it in system settings (Manage binds > Grant access) or remove the bind"
-                )
-            }
-            if (!File(bind.hostPath).isDirectory) {
-                // requiresGrant only knows the canonical shared-storage
-                // prefixes; aliases like /mnt/user/0 stat as missing
-                // when the grant is absent, so hint at that here.
-                val grantHint = if (!AllFilesAccess.granted()) {
-                    " (if this is shared storage, granting all-files access may be required)"
-                } else ""
-                throw IOException(
-                    "external bind ${bind.guestPath}: host dir ${bind.hostPath} does not exist; " +
-                        "create it or remove the bind under Manage binds$grantHint"
-                )
-            }
-        }
-        return binds
     }
 
     /**

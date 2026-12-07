@@ -161,7 +161,7 @@ class DistroInfoView(private val activity: AppCompatActivity) {
             LinearLayout.LayoutParams(activity.tawcButtonSizePx(), activity.tawcButtonSizePx()),
         )
         content.addView(rootfsRow, rowLp(pad))
-        if (installation.method == TawcrootMethod.KEY && AllFilesAccess.declared(activity)) {
+        if (AllFilesAccess.declared(activity)) {
             content.addView(
                 infoRow(
                     getString(R.string.distro_info_row_external_binds),
@@ -200,7 +200,7 @@ class DistroInfoView(private val activity: AppCompatActivity) {
                 verticalLp(MATCH_PARENT, WRAP_CONTENT, bottomMargin = pad / 2),
             )
         }
-        if (installation.state == Installation.State.READY && installation.method == TawcrootMethod.KEY) {
+        if (installation.state == Installation.State.READY) {
             content.addView(
                 activity.tonalButton(getString(R.string.action_export)) { confirmExport(installation) },
                 verticalLp(MATCH_PARENT, WRAP_CONTENT, bottomMargin = pad / 2),

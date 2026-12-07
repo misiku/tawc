@@ -56,6 +56,9 @@ class RootfsCleanerTripwireTest {
         "install/pkgbootstrap/PackageBootstrapInstaller.kt" to "bootstrap workspace scratch",
         "install/distro/arch/ArchPacmanCommon.kt" to "in-rootfs pacman cleanup",
         "install/distro/voidlinux/VoidCommon.kt" to "in-rootfs xbps cleanup",
+        // chroot PulseAudio supervisor's runtime dir
+        // (/tmp/tawc-runtime/pulse inside the guest); never a slot.
+        "audio/GuestAudio.kt" to "guest PulseAudio runtime scratch",
     )
 
     private val pattern =

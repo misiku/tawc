@@ -250,6 +250,15 @@ first). Current stack:
   fallback.
 - `07-ashmem-string-include.patch` — NDK clang needs
   `<string.h>` in `ashmem_memfd.c`.
+- `08-bind-ro.patch` — `-b src:dst:ro`. Adds `read_only` to the bind
+  table and a write-intent `translate_path_ex()`; open/mkdir/unlink/
+  rename/link/symlink/chmod/chown/truncate/utimes/xattr and the
+  seccomp-emulated unlink/link paths return `EROFS` when the canonical
+  guest path lands in a read-only bind. `fchmod`/`fchown`/fsetxattr
+  check the fd's host path. Path-level best effort, not a sandbox:
+  a write fd opened before the bind or exotic fd writes are outside
+  its reach. This is what lets proot use external binds with the same
+  read-only semantics as tawcroot.
 
 Every patch must reverse-apply cleanly against a fresh checkout.
 

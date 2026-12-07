@@ -141,9 +141,10 @@ class ProotMethod(context: Context) : InstallationMethod, PtyCapableMethod {
      * still apply.
      */
     override fun startInside(rootfs: String, command: String?, graphics: GraphicsBackend?): Process {
-        val sysdata = prepareSpawn(rootfs)
+        val externalBinds = ExternalBind.forSpawn(store, rootfs)
+        val sysdata = prepareSpawn(rootfs, externalBinds)
         val andoHostDir = store.andoHostDir(rootfs)
-        val invokeArgv = prootArgv(rootfs, andoHostDir, sysdata) +
+        val invokeArgv = prootArgv(rootfs, andoHostDir, sysdata, externalBinds) +
             RootfsEnv.envArgv(
                 RootfsEnv.Method.PROOT,
                 graphics ?: Settings.graphicsBackend,
@@ -189,10 +190,19 @@ class ProotMethod(context: Context) : InstallationMethod, PtyCapableMethod {
      * we bind must exist under the rootfs first.  The fake sysdata lives
      * outside the rootfs and is repaired on each spawn.
      */
-    private fun prepareSpawn(rootfs: String): List<ProotSysdata.Entry> {
+    private fun prepareSpawn(
+        rootfs: String,
+        externalBinds: List<ExternalBind>,
+    ): List<ProotSysdata.Entry> {
         store.idForRootfs(rootfs)?.let { DistroBusy.check(it) }
         LinkerConfig.install(rootfs)
         val sysdata = ProotSysdata.ensure(appContext)
+
+        // proot rejects a bind whose target is missing, so every
+        // user-configured guest mountpoint must exist on disk first.
+        for (bind in externalBinds) {
+            File(rootfs, bind.guestPath.removePrefix("/")).mkdirs()
+        }
 
         File(prootTmpDir).mkdirs()
         File(devShmDir).mkdirs()
@@ -229,9 +239,10 @@ class ProotMethod(context: Context) : InstallationMethod, PtyCapableMethod {
      * keeps the final proot exec on the allowed shell-mediated path.
      */
     override fun spawnEnvelope(rootfs: String, graphics: GraphicsBackend?): PtyCapableMethod.SpawnEnvelope {
-        val sysdata = prepareSpawn(rootfs)
+        val externalBinds = ExternalBind.forSpawn(store, rootfs)
+        val sysdata = prepareSpawn(rootfs, externalBinds)
         val andoHostDir = store.andoHostDir(rootfs)
-        val argv = prootArgv(rootfs, andoHostDir, sysdata) +
+        val argv = prootArgv(rootfs, andoHostDir, sysdata, externalBinds) +
             RootfsEnv.envArgv(
                 RootfsEnv.Method.PROOT,
                 graphics ?: Settings.graphicsBackend,
@@ -308,7 +319,9 @@ class ProotMethod(context: Context) : InstallationMethod, PtyCapableMethod {
         rootfs: String,
         andoHostDir: String?,
         sysdata: List<ProotSysdata.Entry>,
-    ): List<String> = buildArgv(prootBin, rootfs, andoHostDir, sysdata, devShmDir, tawcShare)
+        externalBinds: List<ExternalBind>,
+    ): List<String> =
+        buildArgv(prootBin, rootfs, andoHostDir, sysdata, devShmDir, tawcShare, externalBinds)
 
     companion object {
         const val KEY = "proot"
@@ -347,6 +360,7 @@ class ProotMethod(context: Context) : InstallationMethod, PtyCapableMethod {
             sysdata: List<ProotSysdata.Entry>,
             devShmDir: String,
             tawcShare: String,
+            externalBinds: List<ExternalBind> = emptyList(),
         ): List<String> = buildList {
             add(prootBin)
             addAll(listOf("-r", rootfs))
@@ -356,6 +370,22 @@ class ProotMethod(context: Context) : InstallationMethod, PtyCapableMethod {
             add("-L") // correct lstat sizes for symlinks
             add("--sysvipc")
             add("--kernel-release=${ProotSysdata.KERNEL_RELEASE}")
+
+            // User-configured external binds come BEFORE the built-in
+            // set: proot resolves equal guest paths by "last binding
+            // wins", so emitting them first makes a built-in win a tie,
+            // matching tawcroot's first-added-wins table. A more
+            // specific user bind still wins by longest-prefix. `:ro`
+            // is understood by the TAWC proot patch
+            // (deps/proot-patches/08).
+            for (bind in externalBinds) {
+                val spec = if (bind.readOnly) {
+                    "${bind.hostPath}:${bind.guestPath}:ro"
+                } else {
+                    "${bind.hostPath}:${bind.guestPath}"
+                }
+                addAll(listOf("-b", spec))
+            }
 
             addAll(listOf("-b", "/dev"))
             addAll(listOf("-b", "/dev/urandom:/dev/random"))

@@ -9,10 +9,9 @@ import java.util.concurrent.ConcurrentHashMap
  * the app dies mid-export the mark goes with it, which is correct
  * because export never changes the distro.
  *
- * Enforced in one spot, [TawcrootMethod]'s per-spawn prepare step,
- * which every tawcroot spawn surface (broker RUNINSIDE, terminal tabs,
- * launcher, remote access, Run command, install steps) goes through.
- * Export is tawcroot-only, so no other method needs the check.
+ * Every method checks it in its spawn prepare step: tawcroot/proot
+ * share their `prepareSpawn`, and chroot's `startInside`/`ptyShellExec`
+ * check it directly. Export and method conversion both hold a mark.
  */
 object DistroBusy {
     private val busy = ConcurrentHashMap<String, String>()

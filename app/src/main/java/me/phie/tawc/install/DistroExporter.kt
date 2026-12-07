@@ -4,6 +4,7 @@ import android.content.Context
 import com.github.luben.zstd.ZstdOutputStream
 import me.phie.tawc.BuildConfig
 import me.phie.tawc.install.util.AndroidFsOps
+import me.phie.tawc.install.util.AppOwnership
 import me.phie.tawc.install.util.FsOps
 import me.phie.tawc.install.util.FsStat
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
@@ -19,9 +20,11 @@ import java.io.OutputStream
 import java.util.Date
 
 /**
- * Writes a READY tawcroot distro to a [DistroArchive] stream. The
- * service ([InstallationService], `JobKind.EXPORT`) owns the gate and
- * the output stream; this owns quiesce and the walk.
+ * Writes a READY distro to a [DistroArchive] stream. The service
+ * ([InstallationService], `JobKind.EXPORT`) owns the gate and the
+ * output stream; this owns quiesce and the walk. All install methods
+ * are exported; chroot needs an extra unmount + ownership pass because
+ * its tree can be root-owned.
  *
  * The walk reads the **host** install dir with `lstat` and never
  * follows symlinks, so bind sources (shared storage, GPU stacks, the
@@ -48,12 +51,12 @@ internal object DistroExporter {
             if (inst.state != Installation.State.READY) {
                 throw IOException("distro '$id' is ${inst.state.name.lowercase()}, not ready")
             }
-            if (inst.method != TawcrootMethod.KEY) {
-                throw IOException("only tawcroot distros can be exported (method: ${inst.method})")
-            }
             if (!DistroBusy.mark(id, "being exported")) throw IOException("distro '$id' is already being exported")
             try {
                 DistroQuiesce.quiesce(context, store, id, log, "export")
+                if (inst.method == ChrootMethod.KEY) {
+                    prepareChrootForRead(store, id, log)
+                }
                 val installDir = store.installationDir(id)
                 val metadata = store.metadataFile(id).readBytes()
                 val versionCode = try {
@@ -79,6 +82,32 @@ internal object DistroExporter {
                 DistroBusy.clear(id)
             }
         }
+    }
+
+    /**
+     * Make a quiesced chroot slot readable by the app-uid exporter.
+     * chroot guests run as uid 0, so the tree can be root-owned or
+     * carry su-domain SELinux labels without the app's MCS categories.
+     * Unmount any leaked binds first (walking `rootfs/` must not
+     * descend into /dev//system), then reuse the same chown + relabel
+     * the chroot→tawcroot conversion uses. chroot runs as root, so
+     * normalized ownership doesn't change what it can access.
+     */
+    private fun prepareChrootForRead(
+        store: InstallationStore,
+        id: String,
+        log: (String) -> Unit,
+    ) {
+        if (!Su.rootAvailable()) {
+            throw IOException("chroot export needs root (su) to read root-owned files")
+        }
+        log("[export] unmounting chroot binds under '$id'")
+        val unmount = ChrootMounter.unmount(store.rootfsDir(id).absolutePath)
+        if (!unmount.ok) {
+            throw IOException("chroot unmount failed: ${unmount.output}")
+        }
+        log("[export] chowning the install tree to the app uid for reading")
+        AppOwnership.chownTreeToApp(store.installationDir(id))
     }
 
     /** zstd level 3; multithreaded when the bundled zstd-jni supports it. */

@@ -5,18 +5,29 @@ keep selected rootfs data outside app-private storage — surviving
 uninstall and visible to other Android apps. Example: shared storage
 (`/storage/emulated/0`) bound at `/home/android`.
 
-Tawcroot-only: the bind list rides the same `-b src:dst` table as the
-built-in system/share binds (path rewrites, not kernel mounts — so
-uninstall's recursive delete never traverses into a bind source). That
-invariant — not the wipe engine — is what protects Android-side data
-on OS-level uninstall, where no app code runs. At in-app wipe time,
-[RootfsCleaner]'s uniform mount gate (refuse to delete while any mount
-sits under the install dir) is the backstop if the invariant is ever
-broken (e.g. external binds wired into chroot's real mounts). The
-chroot debug method uses real mounts and deliberately does not get
-these binds until its uninstall interaction is reviewed; proot doesn't
-need them for any dev-loop purpose. Method conversion therefore rejects
-a chroot or proot target while the slot has external binds.
+All three install methods consume the same list, with different
+mechanisms:
+
+- **tawcroot** — `-b src:dst[:ro]` entries in its path-rewrite table
+  (not kernel mounts). Uninstall's recursive delete never traverses a
+  bind source; the table is rebuilt per spawn.
+- **proot** — `-b src:dst[:ro]` path rewrites. `:ro` comes from the
+  TAWC proot patch (`deps/proot-patches/08-bind-ro.patch`), which
+  returns `EROFS` for write-intent syscalls whose canonical guest path
+  lands in a read-only binding.
+- **chroot** — real `rbind` mounts in the private `unshare -m`
+  namespace created per entry, so they vanish when the shell exits.
+  Read-only binds remount the whole rbind tree `ro`. Real mounts need
+  stricter validation (below), and [RootfsCleaner]'s mount gate plus
+  [ChrootMounter.unmount] remain the uninstall backstop.
+
+At OS-level uninstall no app code runs, so the mount lifetime is what
+protects Android-side data: chroot mounts only exist inside the guest
+shell's namespace; tawcroot/proot never mount anything.
+
+Method conversion between any pair keeps the bind list; only chroot's
+real-mount overlap rules can reject a target (fix the binds first, or
+use tawcroot/proot).
 
 ## Permission model
 
@@ -49,14 +60,28 @@ skipped on parse so future bind sources stay forward-compatible (ditto
 unknown keys, e.g. the retired `label`).
 
 `readOnly` (JSON `"readOnly"`, absent = false so legacy records stay
-writable) makes guest writes/deletes into the bind fail with `EROFS`
-via tawcroot's `-b src:dst:ro` (notes/tawcroot/path-translation.md
-§"Read-only binds"). The `:ro` suffix is appended only at argv-emit
-time in `TawcrootMethod.bindSpecs`, never stored in the paths — the
-validator's `:` rejection stays load-bearing. There is no global
-default: RO-ness is per-bind (the `/ → /android` suggestion defaults
-RO, the save-into-storage binds RW) and user-toggleable. It is the
-first per-bind permission; if Landlock-style flags grow
+writable) makes guest writes/deletes into the bind fail with `EROFS`:
+
+- tawcroot emits `-b src:dst:ro` and enforces it centrally at path
+  translation (notes/tawcroot/path-translation.md §"Read-only binds").
+- proot emits the same `:ro` suffix; patch 08 enforces it in
+  `translate_path_ex()` for path-writing syscalls (open with write
+  flags, create/mkdir/unlink/rename/link/symlink/chmod/chown/truncate/
+  utimes/xattr) plus fd metadata writes (`fchmod`/`fchown`/fsetxattr).
+  This is path-level best effort, not a security boundary: a file
+  opened writable before entering a bind, or exotic fd-based writes,
+  are outside its reach.
+- chroot mounts the subtree with toybox `rbind`, then runs a small
+  pre-exec guest shell (util-linux/busybox `mount`) that remounts
+  every mount in that tree `remount,bind,ro` — Android's toybox mount
+  cannot set a per-mount read-only flag. Kernel VFS enforcement then
+  covers the whole tree.
+
+The `:ro` suffix is appended only at argv-emit time, never stored in
+the paths — the validator's `:` rejection stays load-bearing. There is
+no global default: RO-ness is per-bind (the `/ → /android` suggestion
+defaults RO, the save-into-storage binds RW) and user-toggleable. It
+is the first per-bind permission; if Landlock-style flags grow
 (plans/tawcroot-landlock.md), widen to a flags field — parse already
 tolerates new keys.
 
@@ -68,21 +93,47 @@ path.
 
 ## Spawn path
 
-`TawcrootMethod` resolves the install id from the rootfs path
-(`<distros>/<id>/rootfs`) and loads the bind list from metadata on
-every spawn — so the broker's RUNINSIDE, RunCommandOp, the in-app
-terminal, and the install pipeline's own in-rootfs steps all pick up
-binds without threading `Installation` through their call chains.
-External binds append after all built-in binds; tawcroot's longest-
-dst-prefix lookup (first-added wins ties) means they can't shadow the
-system/share set. Guest target dirs are pre-created in `prepareSpawn`.
+`ExternalBind.forSpawn(store, rootfs)` resolves the install id from
+the rootfs path (`<distros>/<id>/rootfs`) and loads/validates the bind
+list from metadata on every spawn — so the broker's RUNINSIDE,
+RunCommandOp, the in-app terminal, GUI launches, and the install
+pipeline's own in-rootfs steps all pick up binds without threading
+`Installation` through their call chains. Tawcroot and proot
+pre-create every guest mountpoint before the spawn (proot rejects a
+missing bind target). Ordering differs because tie-breaking differs:
+tawcroot's table keeps the first-added bind on an equal guest path,
+while proot's is last-wins, so proot emits user binds *before* the
+built-in set. Either way a more specific user bind wins on longest
+guest path, and a user bind cannot shadow a built-in on an equal path.
 
-Fail closed: a structurally invalid bind, a missing host dir, or a
-shared-storage bind (`/storage/...`, `/sdcard/...`) without the
-all-files grant throws `IOException` with an actionable message instead
-of spawning. Never substitute an empty app-private dir — a session
-"writing to shared storage" that actually lands app-private would be
-data loss at uninstall.
+chroot's real mounts additionally require:
+
+- no guest path equal to, under, or above a built-in mount target
+  (`/dev`, `/proc`, `/sys`, `/usr/share/tawc`, `/tmp/.X11-unix`,
+  `/run/tawc-ando`, `/apex`, `/vendor`, `/system`, `/system_ext`) —
+  `mkdir -p` would write into the mounted source;
+- no two user binds that overlap each other (nested mounts would need
+  a mountpoint inside the outer bind's host directory);
+- the guest target must not lie inside the host source: an `rbind` of
+  `/` (or `/data`) into the rootfs, which lives under `/`, includes
+  the rootfs in the bind and recurses into itself. On the b6b8358c
+  OPPO this hung system_server/USB. `/` itself is allowed but mounted
+  **non-recursively** (browse-only; host submounts are not included);
+  other ancestors of the target are refused. `ChrootMounter.
+  hostBindProblem` implements this at every accepting surface;
+- the guest path must resolve inside the rootfs without following a
+  symlink (the mount script runs as root).
+
+These are checked at spawn, at install time for a chroot target, in
+`MethodConverter.plan`, and in `ManageBindsActivity` when the method is
+known. The conflict is a hard error; nothing is silently skipped.
+
+Fail closed everywhere: a structurally invalid bind, a missing host
+dir, or a shared-storage bind (`/storage/...`, `/sdcard/...`) without
+the all-files grant throws `IOException` with an actionable message
+instead of spawning. Never substitute an empty app-private dir — a
+session "writing to shared storage" that actually lands app-private
+would be data loss at uninstall.
 
 ## Install-time binds
 
@@ -99,12 +150,15 @@ mid-install.
 
 Binds travel with an exported distro (in its `metadata.json`), but
 their **contents never do**: the exporter walks the host install dir
-without following anything, and a bind is only a per-spawn path
-rewrite, so only the empty guest mountpoint dir is archived. On import
-into a build without all-files access declared, shared-storage binds
-are dropped (that build could never launch them and has no binds UI);
-otherwise they're kept even when they would currently fail closed, and
-the import form warns. See notes/installation.md "Export / import".
+without following anything, and a bind is a per-spawn rewrite (or a
+namespace-local mount), so only the empty guest mountpoint dir is
+archived. Export/import works for every method. A chroot export first
+unmounts leaked binds and chowns+relabels the tree to the app uid
+(notes/installation.md "Export / import") so root-run files are
+readable. On import into a build without all-files access declared,
+shared-storage binds are dropped (that build could never launch them
+and has no binds UI); otherwise they're kept even when they would
+currently fail closed, and the import form warns.
 
 ## UI
 
@@ -144,9 +198,12 @@ the import form warns. See notes/installation.md "Export / import".
 ## Testing
 
 - Unit: `app/src/test/.../InstallationExternalBindsTest.kt` (metadata
-  parse/round-trip/validator, `readOnly` defaults) and
+  parse/round-trip/validator, `readOnly` defaults, spawn fail-closed),
   `TawcrootBindSpecsTest.kt` (RO external binds emit `:ro`, writable
-  stay 2-field), `./gradlew :app:testDebugUnitTest`.
+  stay 2-field), `ProotArgvTest.kt` (user binds precede built-ins,
+  `:ro` suffix), `ChrootMounterTest.kt` (overlap rules, symlink
+  containment, generated mount script, `sh -n` parse), `./gradlew
+  :app:testDebugUnitTest`.
 - Integration: **deliberate coverage gap.** There used to be a full
   lifecycle test (`tests/integration/tests/external_binds.rs`, deleted
   2026-07) covering invalid-binds reject, metadata edits taking effect

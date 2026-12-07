@@ -52,6 +52,11 @@ class ManageBindsActivity : AppCompatActivity() {
 
     private val store by lazy { InstallationStore(this) }
     private var installId: String? = null
+
+    /** Method the bind list is for; chroot adds real-mount overlap
+     *  restrictions. Pre-install callers pass it explicitly, an
+     *  existing install reads it from metadata. */
+    private var methodKey: String? = null
     private val binds = mutableListOf<ExternalBind>()
 
     private lateinit var scaffold: me.phie.tawc.ui.Scaffold
@@ -73,6 +78,8 @@ class ManageBindsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         installId = intent?.getStringExtra(EXTRA_INSTALL_ID)
+        methodKey = intent?.getStringExtra(EXTRA_METHOD)
+            ?: installId?.let { store.load(it)?.method }
 
         binds.clear()
         binds.addAll(loadInitialBinds(savedInstanceState?.getString(KEY_BINDS)))
@@ -499,6 +506,17 @@ class ManageBindsActivity : AppCompatActivity() {
         if (AllFilesAccess.hostDirVerifiablyMissing(candidate.hostPath)) {
             return getString(R.string.manage_binds_host_missing, candidate.hostPath)
         }
+        // chroot turns binds into real mounts; reject paths it can't
+        // represent here so the user sees it while editing, not at
+        // the next spawn.
+        if (methodKey == ChrootMethod.KEY) {
+            val prospective = binds.toMutableList()
+            if (editIndex == null) prospective.add(candidate) else prospective[editIndex] = candidate
+            ChrootMounter.externalBindConflict(prospective)?.let { return it }
+            installId?.let { id ->
+                ChrootMounter.hostBindProblem(store.rootfsDir(id), prospective)?.let { return it }
+            }
+        }
         return null
     }
 
@@ -509,14 +527,21 @@ class ManageBindsActivity : AppCompatActivity() {
         /** Edit a JSON bind list in memory; result carries the same key. */
         const val EXTRA_BINDS = "binds"
 
+        /** Method the in-memory list targets (pre-install callers). */
+        const val EXTRA_METHOD = "method"
+
         private const val KEY_BINDS = "tawc.managebinds.binds"
 
         fun intentForInstall(context: Context, installId: String): Intent =
             Intent(context, ManageBindsActivity::class.java)
                 .putExtra(EXTRA_INSTALL_ID, installId)
 
-        fun intentForResult(context: Context, bindsJson: String): Intent =
-            Intent(context, ManageBindsActivity::class.java)
-                .putExtra(EXTRA_BINDS, bindsJson)
+        fun intentForResult(
+            context: Context,
+            bindsJson: String,
+            methodKey: String? = null,
+        ): Intent = Intent(context, ManageBindsActivity::class.java)
+            .putExtra(EXTRA_BINDS, bindsJson)
+            .also { if (methodKey != null) it.putExtra(EXTRA_METHOD, methodKey) }
     }
 }

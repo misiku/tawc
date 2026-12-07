@@ -268,10 +268,9 @@ class InstallActivity : AppCompatActivity() {
         // types, default off. Opt-in, fail-closed. Above the binds row.
         s.addView(buildAndoRow(), verticalLp(MATCH_PARENT, WRAP_CONTENT, bottomMargin = pad))
 
-        // External-storage binds row: count + Manage button. Hidden
-        // when the build doesn't ship MANAGE_EXTERNAL_STORAGE, and for
-        // non-tawcroot methods (the only consumer of the bind list) —
-        // see updateBindsRow / the method-picker listener.
+        // External-storage binds row: count + Manage button. Hidden only
+        // when the build doesn't ship MANAGE_EXTERNAL_STORAGE; every
+        // install method consumes the bind list.
         if (AllFilesAccess.declared(this)) {
             val row = buildBindsRow()
             bindsRow = row
@@ -555,6 +554,7 @@ class InstallActivity : AppCompatActivity() {
             manageBinds.launch(
                 ManageBindsActivity.intentForResult(
                     this, ExternalBind.toJsonArray(pendingBinds).toString(),
+                    selectedMethod,
                 )
             )
         })
@@ -563,13 +563,10 @@ class InstallActivity : AppCompatActivity() {
 
     private fun updateBindsRow() {
         bindsCountLabel?.text = getString(R.string.install_external_binds_label, pendingBinds.size)
-        // Only tawcroot consumes the bind list; hide the row when the
-        // user picks a debug method so the form doesn't promise binds
-        // the spawn path would ignore. selectedMethod is always set
-        // before the row exists (pinned for the single-method case,
-        // defaulted by buildMethodPicker otherwise).
-        bindsRow?.visibility =
-            if (selectedMethod == TawcrootMethod.KEY) View.VISIBLE else View.GONE
+        // Every install method consumes the bind list; the row only
+        // depends on the build declaring all-files access (the row
+        // isn't built otherwise).
+        bindsRow?.visibility = View.VISIBLE
     }
 
     /**
@@ -681,9 +678,9 @@ class InstallActivity : AppCompatActivity() {
         // stray value anyway.
         val mirrorProxyUrl = if (useCacheProxy == true) DEFAULT_PROXY_URL else null
 
-        // Bind list for tawcroot installs; null for methods that
-        // don't consume binds.
-        val bindsJson = if (methodKey == TawcrootMethod.KEY && AllFilesAccess.declared(this)) {
+        // Bind list for every method; null only when this build
+        // doesn't ship all-files access.
+        val bindsJson = if (AllFilesAccess.declared(this)) {
             ExternalBind.toJsonArray(pendingBinds).toString()
         } else {
             null

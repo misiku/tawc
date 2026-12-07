@@ -111,8 +111,41 @@ class InstallationExternalBindsTest {
         // '..' escapes the rootfs on the guest-target mkdir path.
         assertNotNull(ExternalBind("/storage/../data", "/home/android").validationError())
         assertNotNull(ExternalBind("/storage/emulated/0", "/home/../../evil").validationError())
+        // '//' and '.' would alias an absolute path / the rootfs.
+        assertNotNull(ExternalBind("/storage/emulated/0", "//home/android").validationError())
+        assertNotNull(ExternalBind("/storage/emulated/0", "/home/./android").validationError())
         // Control characters.
         assertNotNull(ExternalBind("/storage/emulated/0", "/home/an\ndroid").validationError())
+    }
+
+    @Test
+    fun spawnCheckFailsClosed() {
+        val bind = ExternalBind("/storage/emulated/0", "/home/android")
+        // Happy path.
+        assertNull(
+            ExternalBind.spawnError(
+                bind, grantRequired = true, grantGranted = true, hostDirExists = true,
+            ),
+        )
+        // Revoked all-files grant.
+        assertNotNull(
+            ExternalBind.spawnError(
+                bind, grantRequired = true, grantGranted = false, hostDirExists = true,
+            ),
+        )
+        // Missing host dir.
+        assertNotNull(
+            ExternalBind.spawnError(
+                bind, grantRequired = false, grantGranted = true, hostDirExists = false,
+            ),
+        )
+        // Structural errors win before the environment checks.
+        val bad = ExternalBind("relative", "/home/android")
+        assertNotNull(
+            ExternalBind.spawnError(
+                bad, grantRequired = false, grantGranted = true, hostDirExists = true,
+            ),
+        )
     }
 
     @Test
