@@ -1,12 +1,14 @@
 package me.phie.tawc.compositor
 
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
@@ -48,6 +50,7 @@ internal class InputToolbar(
 
     private var comboOpen = false
     private var rightClickArmed = false
+    private var positionRestored = false
 
     private var dragging = false
     private var downRawX = 0f
@@ -60,6 +63,16 @@ internal class InputToolbar(
     }
 
     private val density = activity.resources.displayMetrics.density
+
+    /** Keep this much space between the toolbar and the window edge so
+     *  a drag never starts inside the Android system gesture band. */
+    private val edgeMarginPx = (4 * density).roundToInt()
+
+    private val globalLayoutListener = ViewTreeObserver.OnGlobalLayoutListener { restoreOrFit() }
+
+    private val viewLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        restoreOrFit()
+    }
 
     private fun dp(value: Int): Int = (value * density).roundToInt()
 
@@ -83,14 +96,30 @@ internal class InputToolbar(
             isFocusableInTouchMode = false
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             isMotionEventSplittingEnabled = true
+            pivotX = 0f
+            pivotY = 0f
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
             addView(collapsed)
             addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) = Unit
-                override fun onViewDetachedFromWindow(v: View) = releaseAllHeldKeys()
+                override fun onViewAttachedToWindow(v: View) {
+                    // The observer only becomes the window's live one on
+                    // attach; a listener added at construction can sit on
+                    // a floating observer and never fire.
+                    val vto = view.viewTreeObserver
+                    if (vto.isAlive) vto.addOnGlobalLayoutListener(globalLayoutListener)
+                    view.post { fitAndClamp() }
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    releaseAllHeldKeys()
+                    if (view.viewTreeObserver.isAlive) {
+                        view.viewTreeObserver.removeOnGlobalLayoutListener(globalLayoutListener)
+                    }
+                    (view.parent as? View)?.systemGestureExclusionRects = emptyList()
+                }
             })
         }
 
@@ -156,24 +185,19 @@ internal class InputToolbar(
         view.addView(panel)
 
         buildComboPanel()
+        view.addOnLayoutChangeListener(viewLayoutListener)
 
         collapsed.setOnTouchListener(dragOrTap { setExpanded(true) })
         header.setOnTouchListener(dragOrTap { setExpanded(false) })
 
         InputModifiers.addListener(modifierListener)
         refreshModifierButtons()
-
-        view.post {
-            restorePosition()
-            // The first layout pass may not have a size yet.
-            if (view.width == 0) view.post { restorePosition() }
-        }
     }
 
     fun setVisible(visible: Boolean) {
         if (!visible) releaseAllHeldKeys()
         view.visibility = if (visible) View.VISIBLE else View.GONE
-        if (visible) view.post { clampPosition() }
+        if (visible) view.post { fitAndClamp() } else updateGestureExclusion()
     }
 
     /** The SurfaceView received a touch-down: the armed right click is
@@ -200,6 +224,11 @@ internal class InputToolbar(
     fun detach() {
         releaseAllHeldKeys()
         InputModifiers.removeListener(modifierListener)
+        view.removeOnLayoutChangeListener(viewLayoutListener)
+        if (view.viewTreeObserver.isAlive) {
+            view.viewTreeObserver.removeOnGlobalLayoutListener(globalLayoutListener)
+        }
+        (view.parent as? View)?.systemGestureExclusionRects = emptyList()
     }
 
     // --- Combo key pad -----------------------------------------------------
@@ -403,34 +432,125 @@ internal class InputToolbar(
             }
         }
 
-    private fun maxTranslation(): Pair<Float, Float> {
-        val parent = view.parent as? View
-        val maxX = ((parent?.width ?: 0) - view.width).coerceAtLeast(0).toFloat()
-        val maxY = ((parent?.height ?: 0) - view.height).coerceAtLeast(0).toFloat()
-        return maxX to maxY
+    private fun effectiveWidth(): Float = view.width * view.scaleX
+    private fun effectiveHeight(): Float = view.height * view.scaleY
+
+    /**
+     * Translation range that keeps the scaled view inside the parent's
+     * padded content area. The compositor root is padded by the system
+     * insets, and a FrameLayout child's layout top/left already include
+     * that padding — ignoring it let the toolbar sit half under the
+     * status/navigation bar.
+     */
+    private data class Bounds(val minX: Float, val maxX: Float, val minY: Float, val maxY: Float)
+
+    private fun translationBounds(): Bounds {
+        val parent = view.parent as? View ?: return Bounds(0f, 0f, 0f, 0f)
+        val margin = edgeMarginPx.toFloat()
+        val minX = parent.paddingLeft - view.left + margin
+        val minY = parent.paddingTop - view.top + margin
+        val maxX = (parent.width - parent.paddingRight - view.left -
+            effectiveWidth() - margin).coerceAtLeast(minX)
+        val maxY = (parent.height - parent.paddingBottom - view.top -
+            effectiveHeight() - margin).coerceAtLeast(minY)
+        return Bounds(minX, maxX, minY, maxY)
     }
 
     private fun moveTo(x: Float, y: Float) {
-        val (maxX, maxY) = maxTranslation()
-        view.translationX = x.coerceIn(0f, maxX)
-        view.translationY = y.coerceIn(0f, maxY)
+        val parent = view.parent as? View
+        if (parent == null || parent.width <= 0 || parent.height <= 0) {
+            view.translationX = x
+            view.translationY = y
+            updateGestureExclusion()
+            return
+        }
+        val bounds = translationBounds()
+        view.translationX = x.coerceIn(bounds.minX, bounds.maxX)
+        view.translationY = y.coerceIn(bounds.minY, bounds.maxY)
+        updateGestureExclusion()
     }
 
-    private fun clampPosition() {
+    private fun clampPosition() = fitAndClamp()
+
+    /**
+     * Keep the complete toolbar inside the compositor surface. The
+     * Combo panel is wider than a phone or split-screen window; scale
+     * the whole toolbar down rather than let a column fall off-screen,
+     * then clamp it with [edgeMarginPx] so a drag cannot start inside
+     * the Android system gesture band.
+     */
+    private fun restoreOrFit() {
+        if (!positionRestored) {
+            if (view.visibility != View.VISIBLE || view.width <= 0 || view.height <= 0) return
+            positionRestored = true
+            restorePosition()
+        } else {
+            fitAndClamp()
+        }
+    }
+
+    private fun fitAndClamp() {
+        val parent = view.parent as? View ?: return
+        if (view.visibility != View.VISIBLE) {
+            updateGestureExclusion()
+            return
+        }
+        if (parent.width <= 0 || parent.height <= 0 ||
+            view.width <= 0 || view.height <= 0
+        ) {
+            return
+        }
+        val margin = edgeMarginPx
+        val contentW = (parent.width - parent.paddingLeft - parent.paddingRight).coerceAtLeast(1)
+        val contentH = (parent.height - parent.paddingTop - parent.paddingBottom).coerceAtLeast(1)
+        val availW = (contentW - 2 * margin).coerceAtLeast(1)
+        val availH = (contentH - 2 * margin).coerceAtLeast(1)
+        val scale = minOf(1f, availW.toFloat() / view.width, availH.toFloat() / view.height)
+        if (view.scaleX != scale) view.scaleX = scale
+        if (view.scaleY != scale) view.scaleY = scale
         moveTo(view.translationX, view.translationY)
     }
 
     private fun restorePosition() {
-        val (maxX, maxY) = maxTranslation()
-        if (maxX <= 0f && maxY <= 0f) return
-        view.translationX = Settings.inputToolbarX * maxX
-        view.translationY = Settings.inputToolbarY * maxY
+        val bounds = translationBounds()
+        view.translationX = bounds.minX + Settings.inputToolbarX * (bounds.maxX - bounds.minX)
+        view.translationY = bounds.minY + Settings.inputToolbarY * (bounds.maxY - bounds.minY)
+        updateGestureExclusion()
     }
 
     private fun savePosition() {
-        val (maxX, maxY) = maxTranslation()
-        if (maxX > 0f) Settings.inputToolbarX = view.translationX / maxX
-        if (maxY > 0f) Settings.inputToolbarY = view.translationY / maxY
+        val bounds = translationBounds()
+        if (bounds.maxX > bounds.minX) {
+            Settings.inputToolbarX =
+                ((view.translationX - bounds.minX) / (bounds.maxX - bounds.minX))
+                    .coerceIn(0f, 1f)
+        }
+        if (bounds.maxY > bounds.minY) {
+            Settings.inputToolbarY =
+                ((view.translationY - bounds.minY) / (bounds.maxY - bounds.minY))
+                    .coerceIn(0f, 1f)
+        }
+    }
+
+    /**
+     * Ask the system not to treat touches on the toolbar (including
+     * its edge) as back/home gestures. The rect is in the parent's
+     * coordinate space, which is what `setSystemGestureExclusionRects`
+     * expects when set on that parent.
+     */
+    private fun updateGestureExclusion() {
+        val parent = view.parent as? View ?: return
+        if (view.visibility != View.VISIBLE || view.width <= 0 || view.height <= 0) {
+            parent.systemGestureExclusionRects = emptyList()
+            return
+        }
+        val left = view.x.roundToInt()
+        val top = view.y.roundToInt()
+        val right = left + effectiveWidth().roundToInt()
+        val bottom = top + effectiveHeight().roundToInt()
+        parent.systemGestureExclusionRects =
+            if (right > left && bottom > top) listOf(Rect(left, top, right, bottom))
+            else emptyList()
     }
 
     private fun setExpanded(value: Boolean) {

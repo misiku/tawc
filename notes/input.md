@@ -117,6 +117,15 @@ dismisses the IME, and it is shown when the launch splash is gone.
   Drag the pill/header to move it; the position is stored as fractions of
   the available range in `Settings.inputToolbarX/Y` (default near the
   top-left), while the collapsed/expanded state is per-instance.
+- The toolbar is kept fully inside the compositor surface: its translation
+  is clamped against the parent's **padded** content area (the root view is
+  padded by the system-bar insets) with a 4 dp edge margin, and if the
+  expanded Combo panel is wider/taller than a narrow or split-screen
+  window it is uniformly scaled down rather than clipped. The first
+  restore/fit runs after the view has a real measured size. The toolbar's
+  current rect is also published as a `setSystemGestureExclusionRects`
+  area on the root view, so starting a drag at the screen edge does not
+  trigger Android's back/home gesture.
 - **Keyboard**: `nativeRequestSoftKeyboard` → `ShowSoftKeyboard` →
   `TextInputState::request_soft_keyboard`. This is the only way the Android
   keyboard appears (no touch gesture, no automatic show when a client
