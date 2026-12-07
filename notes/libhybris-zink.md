@@ -21,7 +21,10 @@ Wayland platform exposes only RGBA-ordered window EGL configs, and the
 Mesa X11 platform does the same for Kopper (the vendor WSI allocates
 every AHB as `RGBA_8888`; a BGRA VkImage over that buffer hangs the
 Adreno GPU). All are documented under "Device findings (2026-12-04)"
-and "EGL on X11 (Kopper)".
+and "EGL on X11 (Kopper)". A fifth fix (patch 10, below) makes SDL2
+Wayland clients work: Mesa rejected their `EGL_PRESENT_OPAQUE_EXT`
+window surface because tawc's `wl_shm` does not advertise the opaque
+variant of the RGBA config.
 
 Hands the chroot the distro's own libglvnd-fronted libGL/libGLES, with
 **our patched Mesa** (`deps/mesa-patches/mesa/06-tawc-zink-nokms.patch`)
@@ -102,6 +105,32 @@ same `_eglFindDevice(-1, true)` software EGLDevice that
 `surfaceless_probe_device_sw` uses. Zink's own feature-gate messages are
 also `debug_printf`, compiled out with `-DMESA_DEBUG=0`, which is why the
 failure was silent.
+
+### SDL2 windows and `EGL_PRESENT_OPAQUE_EXT`
+
+`deps/mesa-patches/mesa/10-tawc-zink-present-opaque.patch`. SDL2
+(>= 2.0.18) sets `EGL_PRESENT_OPAQUE_EXT` on ordinary Wayland windows
+when the EGL implementation advertises `EGL_EXT_present_opaque`. Mesa's
+Wayland platform then requires the compositor to advertise the opaque
+pair of the chosen visual (`XBGR8888` for the `ABGR8888` RGBA configs
+patch 06 exposes) and a common modifier before creating the window
+surface (`dri2_wl_create_window_surface`). tawc's `wl_shm` advertises
+only `ARGB8888`/`XRGB8888` (Smithay's mandatory formats), so
+`eglCreateWindowSurface` failed with `EGL_BAD_MATCH: Unsupported opaque
+format` and `SDL_CreateWindow` returned NULL. SuperTuxKart died in
+Irrlicht device init:
+
+```
+[fatal] irr_driver: Couldn't initialise irrlicht device. Quitting.
+```
+
+The check only guards wl_shm/dmabuf presentation; the Kopper-Zink window
+is presented through libhybris's Vulkan WSI as an RGBA_8888 AHB, which
+is always opaque. Patch 10 skips the check when `dri2_dpy->kopper` and
+`TAWC_ZINK_RGBA_WINDOW` are set. Verified with a minimal SDL2 probe
+(desktop GL 4.6 core and GLES 3.2 contexts both create on the zink
+backend) and STK (menu renders, `surfaces_wlegl=1`,
+`last_wlegl_format=1`, frames advance).
 
 ## What ships
 

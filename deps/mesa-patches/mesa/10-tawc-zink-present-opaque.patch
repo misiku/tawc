@@ -1,0 +1,37 @@
+From: tawc
+Origin: own
+
+EGL Wayland: skip the opaque-format check on the tawc Kopper-Zink path.
+
+SDL2 (>= 2.0.18) sets EGL_PRESENT_OPAQUE_EXT on ordinary Wayland
+windows when the EGL implementation advertises EGL_EXT_present_opaque.
+On tawc's no-DRM Kopper-Zink path the window is presented through
+libhybris's Vulkan WSI as an RGBA_8888 AHB, not through a wl_shm or
+dmabuf visual, so the check does not apply. It requires the compositor
+to advertise the opaque pair (XBGR8888) of the RGBA-ordered config
+exposed by 06-tawc-zink-nokms.patch; tawc's wl_shm advertises only
+ARGB8888/XRGB8888, so eglCreateWindowSurface failed with
+EGL_BAD_MATCH ("Unsupported opaque format") for every SDL2 Wayland
+client (SuperTuxKart's Irrlicht device init died on it).
+--- a/src/egl/drivers/dri2/platform_wayland.c
++++ b/src/egl/drivers/dri2/platform_wayland.c
+@@ -736,7 +736,18 @@
+       dri2_surf->format = dri2_wl_shm_format_from_visual_idx(visual_idx);
+    }
+ 
+-   if (dri2_surf->base.PresentOpaque) {
++   /* tawc-fork: the no-DRM Kopper-Zink window is presented through
++    * libhybris's Vulkan WSI as an RGBA_8888 AHB, not a wl_shm/dmabuf
++    * visual, so the opaque-format check below does not apply. SDL2 sets
++    * EGL_PRESENT_OPAQUE_EXT on ordinary Wayland windows; the check then
++    * requires the compositor to advertise the opaque pair (XBGR8888) of
++    * the RGBA-ordered configs patch 06 exposes, which tawc's wl_shm
++    * (ARGB8888/XRGB8888 only) does not. eglCreateWindowSurface then
++    * failed with EGL_BAD_MATCH ("Unsupported opaque format") for every
++    * SDL2 Wayland client.
++    */
++   if (dri2_surf->base.PresentOpaque &&
++       !(dri2_dpy->kopper && getenv("TAWC_ZINK_RGBA_WINDOW"))) {
+       uint32_t opaque_fourcc =
+          dri2_wl_visuals[visual_idx].opaque_wl_drm_format;
+       int opaque_visual_idx = dri2_wl_visual_idx_from_fourcc(opaque_fourcc);
