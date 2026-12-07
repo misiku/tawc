@@ -13,7 +13,9 @@ work that needs SysV IPC (`makepkg`, AUR helpers, `dpkg-buildpackage`)
 or a broader syscall surface. It is slower because every syscall is
 intercepted via ptrace. chroot remains debug-only (it needs root; see
 [notes/chroot.md](chroot.md)). A READY slot can switch between
-tawcroot and proot once from Distro info → Change method.
+tawcroot, proot and chroot (chroot only in debug builds) from Distro
+info → Change method; leaving chroot recursively chowns the tree back
+to the app uid, which needs root.
 
 libhybris-driven GPU acceleration works under proot too: `ProotMethod`
 binds `/apex /vendor /system /system_ext` into the

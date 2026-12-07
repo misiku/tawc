@@ -66,6 +66,19 @@ object ChrootMounter {
             mount_if_needed /dev/pts  "${'$'}ROOTFS/dev/pts"
             mount_if_needed /proc     "${'$'}ROOTFS/proc"
             mount_if_needed /sys      "${'$'}ROOTFS/sys"
+
+            # Android's /dev has no shm dir, and the wholesale /dev bind
+            # hides the rootfs's own /dev/shm. Chromium/Electron need
+            # POSIX shared memory (notes/chroot.md); mount a private
+            # tmpfs. Only the mount is namespaced — the mount point dir
+            # lives in Android's /dev tmpfs until reboot. 4G keeps
+            # Debian's chromium.d/dev-shm check from disabling shm.
+            mkdir -p "${'$'}ROOTFS/dev/shm" 2>/dev/null || true
+            if [ -d "${'$'}ROOTFS/dev/shm" ] && \
+               ! is_mounted "${'$'}ROOTFS/dev/shm"; then
+                mount -t tmpfs -o mode=1777,nosuid,nodev,size=4G \
+                    tmpfs "${'$'}ROOTFS/dev/shm" || true
+            fi
             """.trimIndent()
         )
 

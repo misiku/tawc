@@ -48,28 +48,43 @@ and an "Other distros" expander (`Distro.supported`, see
 [distro-options.md](distro-options.md) → *Which distros are
 supported*).
 
-### Method conversion (tawcroot ↔ proot)
+### Method conversion (tawcroot ↔ proot ↔ chroot)
 
-A READY tawcroot or proot slot can switch methods once from Distro
+A READY tawcroot, proot or chroot slot can switch methods from Distro
 info → **Change method** (`MethodConverter`, service action
-`convert:<id>`). The rootfs and user data stay; only the recorded
-method and the app-owned file set change.
+`convert:<id>`). Debug builds offer a chooser when more than one target
+is enabled; release builds only ship tawcroot/proot, so the chooser
+collapses to the old single target. The rootfs and user data stay; only
+the recorded method and the app-owned file set change.
 
-The order makes the flip crash-safe: quiesce (kill guests, settle the
-tawcroot link store), tawcroot→proot only: materialise every
-`tawcroot:link:<token>` name as a real file/symlink, apply the target
-method's [TawcInstaller] manifest **additively**, then atomically write
+The order makes the flip crash-safe: quiesce (kill guests; chroot
+guests are scanned too), leaving chroot only: unmount leaked binds,
+recursively `chown -R -h` the install tree back to the app uid, and
+relabel it to the app data SELinux context (root-created files
+otherwise lack the app's MCS categories and the app-domain target
+guest cannot read them), then
+tawcroot→proot/chroot only: materialise every `tawcroot:link:<token>`
+name as a real file/symlink, apply the target method's
+[TawcInstaller] manifest **additively**, then atomically write
 `method` + `tawcStamp` + `tawcInstalls` in one metadata update. Before
 that write the source method is still fully usable; after it the
 target is complete. Cleanup (manifest difference, deleting the link
-store for proot) is best-effort and idempotent.
+store for any non-tawcroot target) is best-effort and idempotent.
 
-Rejected: non-READY slots, chroot, same method, a target this build
-doesn't ship or can't run, proot as target with external binds (proot
-has no bind primitive) or with the debug `packages` bootstrap flavor.
-Export stays tawcroot-only; convert to tawcroot first if needed.
-Conversion does not change [Installation.State] — a failure or cancel
-leaves the slot READY on its original method.
+Entering chroot deliberately does **not** chown to root: a real
+chroot runs uid 0 and can use an app-owned tree, and keeping it
+app-owned lets provider refresh and `LinkerConfig.install` keep
+working. A converted chroot therefore has mixed ownership — files the
+app placed are app-owned, files created inside by root processes are
+root-owned — which is harmless while it runs as root.
+
+Rejected: non-READY slots, same method, a target this build doesn't
+ship or can't run, proot/chroot as target with external binds (neither
+has a bind primitive) or with the debug `packages` bootstrap flavor,
+and a chroot source when `su` is unavailable (the chown back to the
+app uid needs root). Export stays tawcroot-only; convert to tawcroot
+first if needed. Conversion does not change [Installation.State] — a
+failure or cancel leaves the slot READY on its original method.
 
 ## On-disk layout
 
@@ -280,7 +295,7 @@ The package is split into three layers:
 | `distro/debian/DebianSid.kt`   | Debian sid x86_64 / aarch64. Suite-driven apt-family implementation; future Debian suites should mostly be additional data objects. |
 | `util/HostArch.kt`             | `primaryAbi()` and `linuxArchFor(abi)` — the only place that knows the Android ABI ↔ Linux `uname -m` mapping. |
 | `util/HumanSize.kt`            | Byte-count → "1.2 MiB" formatter for download progress. |
-| `util/AppOwnership.kt`         | `chownAppDirNonRecursive` — resets a freshly-mkdir'd dir to app uid:gid so subsequent app-uid writes succeed. |
+| `util/AppOwnership.kt`         | `chownAppDirNonRecursive` — resets a freshly-mkdir'd dir to app uid:gid so subsequent app-uid writes succeed. `chownTreeToApp` + `isOwnedByApp` — one-time handoff of a root-extracted chroot tree to the app uid (also used when converting out of chroot). |
 | `InstallProgress.kt`           | Stage enum + progress event used by the service. The pkg-manager-bootstrap stages are `PKG_KEYRING` and `PKG_INSTALL` (distro-agnostic names). |
 | `InstallationService.kt`       | The state-machine gate. Foreground service that consults [InstallationStore], resolves the right [Distro] from [DistroRegistry], and exposes `progress` (StateFlow) + `log` (SharedFlow). |
 | `InstallProgress.kt`'s `toOperationProgress` | Maps the install-specific `InstallStage` enum onto the generic `OperationStage`. Used by [InstallationService.publishProgress] when calling `op.publish(...)` on the per-job [me.phie.tawc.ops.MutableOperation]. |
@@ -366,7 +381,11 @@ replaces them and rejoins at stage 5.
    - `TawcInstaller.installInto` lays down the APK-shipped per-rootfs
      files as **real files** inside the rootfs, not symlinks. Same
      generic mechanism handles any future "ship file X into every
-     rootfs" need. Providers see the install's method key, because the
+     rootfs" need. For a fresh chroot slot (extracted as root) it
+     first hands the tree to the app uid (`chown -R -h` + relabel),
+     because its own provider writes run as the app uid and the
+     dropped-uid Chromium home (`/root`) must be writable. See
+     [notes/chroot.md](chroot.md). Providers see the install's method key, because the
      three whole app-owned dirs — `/usr/lib/hybris/{*.so,gl-shims/,libhybris/}`
      from `LibhybrisInstallProvider`, `/usr/lib/gfxstream/` from
      [BridgeInstallProvider], `/usr/lib/mesa-zink/` from
@@ -547,8 +566,8 @@ uninstall again.
 
 Move a working distro to another phone (e.g. across a factory reset)
 or into another build (a different application id). Tawcroot only —
-the one release method; chroot rootfses are root-owned and proot isn't
-worth the matrix. UI: **Export** on distro info (READY tawcroot only),
+the release method; chroot is debug-only and proot isn't worth the
+matrix. UI: **Export** on distro info (READY tawcroot only),
 **Import from tarball** at the top of the install form. Broker: `export` / `import` actions (notes/exec-broker.md).
 The same import also takes any plain Linux rootfs tarball (*Custom
 distros* below).

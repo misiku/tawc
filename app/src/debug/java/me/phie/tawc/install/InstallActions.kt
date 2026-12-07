@@ -151,7 +151,7 @@ internal object InstallActions {
         }
     }
 
-    /** `convert --arg id=<id> --arg method=tawcroot|proot`. */
+    /** `convert --arg id=<id> --arg method=tawcroot|proot|chroot`. */
     private object ConvertAction : BrokerAction {
         override fun run(args: Map<String, String>, ctx: ActionContext): Int {
             val id = args["id"] ?: return ctx.fail("convert: --arg id=<id> is required")

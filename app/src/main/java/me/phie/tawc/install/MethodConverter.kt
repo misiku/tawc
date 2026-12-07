@@ -5,6 +5,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import me.phie.tawc.R
+import me.phie.tawc.install.util.AppOwnership
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -15,24 +16,32 @@ import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 
 /**
- * One-time conversion of a READY installation between tawcroot and
- * proot. The same rootfs is kept; only the method recorded in
- * `metadata.json` (and the app-owned files each method needs) changes.
+ * One-time conversion of a READY installation between tawcroot, proot
+ * and chroot (chroot only in debug builds). The same rootfs is kept;
+ * only the method recorded in `metadata.json` (and the app-owned files
+ * each method needs) changes.
  *
  * Ordering is deliberate and crash-safe:
  *
  *  1. quiesce (kill guests, settle the link store) — nothing may be
  *     running across the flip;
- *  2. tawcroot→proot: materialise every `tawcroot:link:<token>` name
- *     as a real file/symlink, because proot cannot resolve the token;
- *  3. apply the target method's app-owned file manifest additively;
- *  4. atomically flip method + stamp + manifest in one metadata write;
- *  5. best-effort delete files only the source manifest had, and the
- *     tawcroot link store when the target is proot.
+ *  2. leaving chroot: unmount any leaked binds, then recursively chown
+ *     the rootfs back to the app uid (the target guests run as the app
+ *     uid and must be able to write it). Entering chroot deliberately
+ *     does NOT chown: a real chroot runs uid 0 and can use an
+ *     app-owned tree, which keeps provider refresh / linker-config
+ *     writes working;
+ *  3. tawcroot→proot/chroot: materialise every
+ *     `tawcroot:link:<token>` name as a real file/symlink, because
+ *     neither target can resolve the token;
+ *  4. apply the target method's app-owned file manifest additively;
+ *  5. atomically flip method + stamp + manifest in one metadata write;
+ *  6. best-effort delete files only the source manifest had, and the
+ *     tawcroot link store when the target is not tawcroot.
  *
- * Before step 4 the source method is still fully usable. A crash
+ * Before step 5 the source method is still fully usable. A crash
  * before it leaves the slot READY on the source method (retry is
- * idempotent); after it the target method is complete and step 5 is
+ * idempotent); after it the target method is complete and step 6 is
  * only cleanup.
  */
 internal object MethodConverter {
@@ -43,8 +52,9 @@ internal object MethodConverter {
     /** Runtime/pseudo trees excluded from link-store materialisation. */
     private val RUNTIME_DIRS = setOf("run", "tmp", "var/tmp", "proc", "sys", "dev")
 
-    /** Methods conversion understands. chroot is deliberately absent. */
-    val METHODS = setOf(TawcrootMethod.KEY, ProotMethod.KEY)
+    /** Methods conversion understands. chroot is debug-only, but a
+     *  debug build can still convert to/from it. */
+    val METHODS = setOf(TawcrootMethod.KEY, ProotMethod.KEY, ChrootMethod.KEY)
 
     data class Plan(val id: String, val source: String, val target: String)
 
@@ -73,11 +83,20 @@ internal object MethodConverter {
                 reject(R.string.convert_reject_disabled, targetKey)
             InstallationMethod.forKey(context, targetKey)?.isAvailable(context) != true ->
                 reject(R.string.convert_reject_unavailable, targetKey)
+            // Leaving chroot needs su to chown the rootfs back to the app
+            // uid; without it the slot cannot be salvaged.
+            source == ChrootMethod.KEY && !Su.rootAvailable() ->
+                Verdict.Rejected(context.getString(R.string.convert_reject_root_unavailable))
             targetKey == ProotMethod.KEY && installation.externalBinds.isNotEmpty() ->
                 Verdict.Rejected(context.getString(R.string.convert_reject_external_binds))
             targetKey == ProotMethod.KEY &&
                 installation.bootstrapFlavor == Installation.FLAVOR_PACKAGES ->
                 Verdict.Rejected(context.getString(R.string.convert_reject_packages))
+            targetKey == ChrootMethod.KEY && installation.externalBinds.isNotEmpty() ->
+                Verdict.Rejected(context.getString(R.string.convert_reject_external_binds_chroot))
+            targetKey == ChrootMethod.KEY &&
+                installation.bootstrapFlavor == Installation.FLAVOR_PACKAGES ->
+                Verdict.Rejected(context.getString(R.string.convert_reject_packages_chroot))
             else -> Verdict.Allowed(Plan(installation.id, source, targetKey))
         }
     }
@@ -105,12 +124,26 @@ internal object MethodConverter {
         }
         try {
             DistroQuiesce.quiesce(context, store, id, log, "convert")
+            val rootfs = store.rootfsDir(id)
+            if (installation.method == ChrootMethod.KEY) {
+                // The rootfs may be root-owned (fresh chroot install) or
+                // mixed (converted slot that ran root guests). The target
+                // guests run as the app uid and must be able to write it.
+                log("[convert] unmounting chroot binds under '$id'")
+                val unmount = ChrootMounter.unmount(rootfs.absolutePath)
+                if (!unmount.ok) {
+                    throw IOException("chroot unmount failed: ${unmount.output}")
+                }
+                log("[convert] chowning the install tree to the app uid")
+                AppOwnership.chownTreeToApp(store.installationDir(id))
+            }
             if (installation.method == TawcrootMethod.KEY) {
-                materializeLinkStore(store, id, store.rootfsDir(id), log)
+                materializeLinkStore(store, id, rootfs, log)
             }
             val count = TawcInstaller.convertInto(context, store, id, targetKey, log)
-            if (targetKey == ProotMethod.KEY) {
-                // Post-flip cleanup only; the target already works.
+            if (targetKey != TawcrootMethod.KEY) {
+                // Post-flip cleanup only; the target already works. chroot
+                // cannot resolve tawcroot link tokens either.
                 try {
                     RootfsCleaner.removeLinkStore(store, id, log)
                 } catch (t: Throwable) {

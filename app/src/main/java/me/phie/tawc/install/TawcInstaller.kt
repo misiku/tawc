@@ -11,6 +11,7 @@ import android.widget.Toast
 import me.phie.tawc.R
 import me.phie.tawc.compositor.CompositorService
 import me.phie.tawc.install.distro.DistroRegistry
+import me.phie.tawc.install.util.AppOwnership
 import java.io.File
 import java.io.IOException
 
@@ -118,6 +119,30 @@ internal object TawcInstaller {
         if (!rootfs.isDirectory) {
             log("tawc-installer: $id rootfs missing at $rootfs — skipping")
             return
+        }
+        // chroot's extractor runs as root, so a fresh slot arrives with
+        // a root-owned tree. Hand it to the app uid before the first
+        // app-uid write: provider installs need writable parents, and
+        // the GUI launcher drops Chromium-family apps to the app uid,
+        // whose HOME (/root) must be writable to persist its profile.
+        // Converted slots and already-migrated trees are app-owned, so
+        // this is a cheap stat on every later start.
+        val guestHome = File(rootfs, "root")
+        if (installation.method == ChrootMethod.KEY &&
+            (!AppOwnership.isOwnedByApp(rootfs) ||
+                (guestHome.exists() && !AppOwnership.isOwnedByApp(guestHome)))
+        ) {
+            log("tawc-installer: $id rootfs is root-owned — handing it to the app uid")
+            // Never chown through a leaked bind mount (it would walk
+            // into /dev or /system). Fresh installs have none; this
+            // guards the one-time migration of old slots.
+            val unmount = ChrootMounter.unmount(rootfs.absolutePath)
+            if (!unmount.ok) {
+                throw IOException(
+                    "chroot unmount before ownership handoff failed: ${unmount.output}"
+                )
+            }
+            AppOwnership.chownTreeToApp(store.installationDir(id))
         }
         val currentStamp = CompositorService.currentExtractStamp(context)
         if (installation.tawcStamp == currentStamp) {

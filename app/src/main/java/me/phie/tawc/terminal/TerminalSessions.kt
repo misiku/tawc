@@ -9,6 +9,7 @@ import android.util.Log
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
+import me.phie.tawc.install.TerminalCapableMethod
 import me.phie.tawc.session.Hold
 import me.phie.tawc.session.Reason
 import me.phie.tawc.session.SessionHolds
@@ -31,6 +32,10 @@ internal object TerminalSessions {
     /** Held here, not by the activity: sessions outlive it. */
     private val holds = java.util.IdentityHashMap<TerminalSession, Hold>()
 
+    /** How to signal each session's pty child. chroot's child is root;
+     *  the app cannot signal it directly. */
+    private val methods = java.util.IdentityHashMap<TerminalSession, TerminalCapableMethod>()
+
     private val entries = HashMap<String, ArrayList<TerminalSession>>()
 
     /** Live sessions for [id] in tab order (snapshot copy). */
@@ -39,8 +44,9 @@ internal object TerminalSessions {
 
     /** Append [session] as the last tab for [id]. */
     @Synchronized
-    fun add(id: String, session: TerminalSession) {
+    fun add(id: String, session: TerminalSession, method: TerminalCapableMethod? = null) {
         entries.getOrPut(id) { ArrayList() }.add(session)
+        if (method != null) methods[session] = method
         holds[session] = SessionHolds.acquire(Reason.Terminal(id))
     }
 
@@ -53,6 +59,7 @@ internal object TerminalSessions {
     fun remove(id: String, session: TerminalSession) {
         val sessions = entries[id] ?: return
         if (!sessions.removeIf { it === session }) return
+        methods.remove(session)
         holds.remove(session)?.release()
         if (sessions.isEmpty()) entries.remove(id)
     }
@@ -61,7 +68,10 @@ internal object TerminalSessions {
     @Synchronized
     fun removeAll(id: String): List<TerminalSession> {
         val sessions = entries.remove(id) ?: return emptyList()
-        for (s in sessions) holds.remove(s)?.release()
+        for (s in sessions) {
+            methods.remove(s)
+            holds.remove(s)?.release()
+        }
         return sessions
     }
 
@@ -76,8 +86,28 @@ internal object TerminalSessions {
 
     /** [hangUpAll] for just [sessions]. */
     fun hangUp(sessions: List<TerminalSession>) {
-        for (s in sessions) s.hangUp()
-        Handler(Looper.getMainLooper()).postDelayed({ for (s in sessions) s.kill() }, HANGUP_GRACE_MS)
+        for (s in sessions) signal(s, OsConstants.SIGHUP)
+        Handler(Looper.getMainLooper()).postDelayed(
+            { for (s in sessions) signal(s, OsConstants.SIGKILL) },
+            HANGUP_GRACE_MS,
+        )
+    }
+
+    /** SIGKILL a session, going through its method when the pty child
+     *  needs root (chroot's `su`). */
+    fun finish(session: TerminalSession) = signal(session, OsConstants.SIGKILL)
+
+    private fun signal(session: TerminalSession, signal: Int) {
+        if (session.pid <= 0 || !session.isRunning) return
+        val method = synchronized(this) { methods[session] }
+        if (method != null) {
+            method.signalPty(session.pid, signal)
+        } else {
+            try {
+                Os.kill(session.pid, signal)
+            } catch (_: ErrnoException) {
+            }
+        }
     }
 
     /**
@@ -96,18 +126,7 @@ internal object TerminalSessions {
  * would take down the app's own process group. Such a session has no
  * process to kill.
  */
-internal fun TerminalSession.kill() {
-    if (pid > 0) finishIfRunning()
-}
-
-private fun TerminalSession.hangUp() {
-    if (pid <= 0 || !isRunning) return
-    try {
-        Os.kill(pid, OsConstants.SIGHUP)
-    } catch (_: ErrnoException) {
-        // Already gone.
-    }
-}
+internal fun TerminalSession.kill() = TerminalSessions.finish(this)
 
 /**
  * Client swapped in when a [TerminalPane] detaches so retained sessions

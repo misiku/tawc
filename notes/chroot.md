@@ -16,8 +16,8 @@ for release.
 
 | file                         | role |
 | ---------------------------- | ---- |
-| `ChrootMethod.kt`            | `startInside` — pipes [ChrootMounter.mountScript] + the in-rootfs `setsid chroot $rootfs … /bin/bash …` to a single `su -c 'exec unshare -m -- /system/bin/sh'` over stdin. One shell per entry; mounts torn down when it exits. |
-| `ChrootMounter.kt`           | Builds the bind-mount shell snippet (`mountScript`) — `/apex /vendor /system /system_ext /dev /sys /proc /dev/pts /dev/shm /usr/share/tawc`. Also provides defensive-cleanup `unmount` for [RootfsCleaner] to call from uninstall. |
+| `ChrootMethod.kt`            | `startInside` — pipes [ChrootMounter.mountScript] + the in-rootfs `exec chroot $rootfs … /bin/bash …` to a single `su -c 'exec unshare -m -- /system/bin/sh'` over stdin. `su` already puts the command in its own session (no extra `setsid`, which would detach and break launch matching). One shell per entry; mounts torn down when it exits. |
+| `ChrootMounter.kt`           | Builds the bind-mount shell snippet (`mountScript`) — `/apex /vendor /system /system_ext /dev /sys /proc /dev/pts /usr/share/tawc`, plus a private tmpfs at `/dev/shm` (Android's `/dev` bind has no shm dir). Also provides defensive-cleanup `unmount` for [RootfsCleaner] to call from uninstall. |
 | `Su.kt`                      | Wrapper around Magisk `su`. Pipes the script via stdin (no shell-quoting headaches), streams combined stdout/stderr line-by-line via a callback. The non-mount-master path wraps in `unshare -m`. |
 | `RootfsCleaner.kt`           | The one and only delete path (all methods, see [notes/installation.md](installation.md)): kill guest processes → unmount strictly → mount gate → `find -xdev -depth -delete` via `su`. Used by uninstall; never by install. |
 
@@ -63,6 +63,99 @@ empty slot). Mount cleanup belongs to the uninstall path
 canonical `/data/data/...` form — naive substring matching misses
 every entry. The match is also a strict prefix check (`==` or starts
 with `r"/"`) so paths containing `.` don't over-match other mounts.
+
+## Method conversion
+
+A READY chroot slot can switch to tawcroot/proot, and a READY
+tawcroot/proot slot can switch to chroot, in debug builds (release
+builds don't ship chroot). `MethodConverter`:
+
+- **Enters** chroot without chowning: a real chroot runs uid 0 and can
+  use the existing app-owned tree, which keeps `TawcInstaller`'s
+  upgrade refresh and `LinkerConfig.install` (both app-uid writes)
+  working. A converted slot's files the app placed stay app-owned;
+  root processes inside the chroot create root-owned files. (Fresh
+  installs are normalized at install time, not here — see below.)
+- **Leaves** chroot by unmounting leaked binds (`ChrootMounter.unmount`),
+  recursively `chown -R -h`-ing the install tree back to the app uid
+  via `su`, and relabeling it with the app data SELinux context. The
+  relabel is required: files created inside the chroot by root (su
+  domain) carry `app_data_file` without the app's MCS categories, and
+  the app-domain guest is denied access after the flip (Chromium's
+  `SingletonLock` readlink returned EACCES). This needs root; without
+  `su` the conversion is rejected.
+- Conversion to chroot is rejected when the slot has external binds
+  (chroot has no bind primitive) or the debug `packages` bootstrap
+  flavor (tawcroot-only).
+- `ChrootMethod.startInside` now calls `DistroBusy.check`, so a
+  conversion can't race a newly spawned chroot guest.
+
+Fresh chroot installs start from a root-extracted tarball, so
+`TawcInstaller.installInto` hands the tree to the app uid once (`chown
+-R -h` + SELinux relabel) before its app-uid provider writes. That
+makes fresh and converted slots identical in ownership: `/root` is
+writable for the dropped-uid GUI, provider refresh keeps working, and
+the later chroot→tawcroot chown is a no-op. The trigger is a cheap
+stat of the rootfs top dir and `/root` (either being root-owned means
+the tree hasn't been handed over yet); after migration it is one stat
+on later app starts.
+
+## GUI clients
+
+Wayland GUI clients work in practice on a real device (GTK4 demo, Node
+Editor, SuperTuxKart) even though chroot guests run as `u:r:su:s0` while
+the compositor runs as `untrusted_app`. The compositor's buffer import
+has no uid/domain checks and its sockets are 0777; the earlier claim
+that cross-domain AHB fds are dropped was wrong.
+
+Chromium/Electron additionally need POSIX shared memory. Android's
+`/dev` has no `shm` dir, and binding the whole `/dev` over the rootfs
+hides the rootfs's own `/dev/shm`; `mountScript` therefore mounts a
+private 4G tmpfs there. Without it Debian Chromium's
+`/etc/chromium.d/dev-shm` probe sees an empty `findmnt` result, fails to
+add `--disable-dev-shm-usage`, and Chromium exits before creating a
+window. VS Code (Electron) fails the same way. Fixing `/dev/shm` is
+preferable to adding the flag because other shm users get it too.
+
+Chromium/Electron also cannot run as the chroot's uid 0 on this kernel:
+their zygote drops all capabilities before forking children, and once
+uid 0 has neither `CAP_SYS_RESOURCE` nor `CAP_SYS_ADMIN` the kernel's
+RLIMIT_NPROC/ucount accounting refuses fork and `clone3` with `EAGAIN`
+(`pthread_create: Resource temporarily unavailable`), killing every
+GPU/renderer process. `EntryLauncher.guiCommand` therefore wraps
+Chromium-family entries in `setpriv --reuid=<app uid> --regid=<app uid>
+--groups=<video gid> --` on chroot installs; the app uid owns the
+rootfs (both fresh and converted slots — see the install-time handoff
+above) and the Wayland/X11 sockets, so this is the same identity
+tawcroot/proot use. Other GUI clients keep the chroot's uid 0.
+
+The drop keeps `/dev/video32`'s group (`stat -c %g`, dynamic) in the
+`setpriv --groups` list, so the app-uid process can still open the
+`msm_vidc` decoder (`root:<video group>` 0660) for hardware decode;
+`/dev/dri/renderD128` is 0666. SELinux does not change on setuid, so
+the process stays in the `su` domain and keeps that domain's device
+access. This keeps the future VA-API path open without requiring uid 0.
+
+The per-distro PulseAudio supervisor follows the same identity rule:
+under chroot `GuestAudio` runs its script via `setpriv` as the app uid
+(notes/audio.md), because real-root PulseAudio cannot read the
+app-owned HOME and its runtime dir must be reachable by the dropped-uid
+GUI clients. The pipe-sink FIFO is pre-created by the app process under
+a per-start name so it carries the app's MCS categories; the su-domain
+daemon reuses that inode (a daemon-created FIFO would be unreadable by
+the app).
+
+The in-app terminal *does* work: `ChrootMethod.ptyShellExec` writes the
+bind/chroot entry script to the app cache and hands the pty to a
+`su` child (`su -c 'unshare -m -- sh script'`), so the shell gets a
+real controlling tty without any cross-domain fd passing. SukiSU's su
+prints a harmless `tty: ttyname error: Inappropriate ioctl for device`
+once at startup; input, readline and job control work. The pty child
+and shell run as root, so the app cannot `kill(2)` them: closing a tab
+(or hangup at Exit/task removal) goes through
+`TerminalCapableMethod.signalPty`, whose chroot override kills the pty
+process group via `su` (`kill -SIG -- -<pid>`); tawcroot/proot use the
+default direct signal.
 
 ## Parked dev-only issues
 

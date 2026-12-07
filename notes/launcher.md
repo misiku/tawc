@@ -164,10 +164,16 @@ backgrounds the program) keeps Waiting: `LaunchRegistry.sessionAlive`
 scans `/proc` for the sid. Timers live in the registry, so a
 configuration change doesn't reset them.
 
-**Session id.** `startInside` runs tawcroot with `-s`, so it calls
-`setsid()` before loading the guest: the session id is the spawned pid
-(`MethodRunHelper.pidOf`, reflection). Verified on the emulator under
-tawcroot: every guest process of a launch shares it.
+**Session id.** `EntryLauncher` records `MethodRunHelper.pidOf(proc)`.
+`startInside` runs tawcroot with `-s`, so for tawcroot the spawned pid
+is the session id (verified on the emulator: every guest process of a
+launch shares it). chroot is different: its `su` wrapper detaches and
+exits, the guest's su-domain `/proc` entries are unreadable from the
+app domain, and the guest session belongs to a child of the (gone)
+wrapper. The launcher therefore leaves a chroot launch's sid unset and
+ignores the wrapper's exit-0; the compositor claims the first window by
+app_id / WM_CLASS (`launch_match::Fact::AppId`). The ancestry fallback
+(`Fact::Ancestor`) covers readable wrappers, not chroot.
 
 **Reserved hosts** (Rust, `launch.rs`; JNI
 `nativeReserveLaunchHost`/`nativeUpdateLaunch`/`nativeReleaseLaunchHost`

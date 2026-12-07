@@ -1,6 +1,7 @@
 package me.phie.tawc.install
 
 import android.content.Context
+import android.system.OsConstants
 import me.phie.tawc.GraphicsBackend
 import me.phie.tawc.AppPaths
 import me.phie.tawc.Settings
@@ -17,7 +18,7 @@ import java.io.File
  * pipeline method-agnostic (and in particular keeps [ProotMethod] from
  * accidentally inheriting root assumptions).
  */
-class ChrootMethod(context: Context) : InstallationMethod {
+class ChrootMethod(context: Context) : InstallationMethod, TerminalCapableMethod {
     private val appPaths = AppPaths.from(context)
     private val store = InstallationStore(context)
 
@@ -40,15 +41,22 @@ class ChrootMethod(context: Context) : InstallationMethod {
      * `su`. The bind-mount + chroot setup script is piped to su via
      * stdin; the subsequent in-rootfs bash inherits that stdin pipe,
      * but by the time bash takes over we've already written everything
-     * we want and the shell has consumed it (the `exec setsid chroot`
-     * line replaces the shell, leaving any further stdin bytes for
-     * bash).
+     * we want and the shell has consumed it (the `exec chroot` line
+     * replaces the shell, leaving any further stdin bytes for bash).
      *
-     * `setsid` upholds the rootfs-session invariant
-     * (notes/rootfs-sessions.md): every chroot invocation runs in its
-     * own session.
+     * `su` already runs the command in its own session (it calls
+     * `setsid()` before exec'ing it), which upholds the rootfs-session
+     * invariant (notes/rootfs-sessions.md). We deliberately do not add
+     * another `setsid`: that forks and detaches the guest from the
+     * spawned `su` process, which breaks the launcher's pid/session
+     * matching (notes/launcher.md "Session id").
      */
     override fun startInside(rootfs: String, command: String?, graphics: GraphicsBackend?): Process {
+        // Same gate as tawcroot/proot: a conversion (which chowns and
+        // rewrites the tree) must not race a new guest. chroot guests are
+        // root-owned, so DistroBusy is the only in-process check that
+        // works here.
+        store.idForRootfs(rootfs)?.let { DistroBusy.check(it) }
         LinkerConfig.install(rootfs)
         // Magisk's su inherits the calling process's mount namespace,
         // so we wrap with `unshare -m` so any leaked binds go away when
@@ -73,9 +81,9 @@ class ChrootMethod(context: Context) : InstallationMethod {
                 .joinToString(" ") { Sh.quote(it) }
             if (command != null) {
                 val cmdQ = Sh.quote(command)
-                appendLine("exec setsid chroot $rootfsQ $envArgvQ /bin/bash -lc $cmdQ")
+                appendLine("exec chroot $rootfsQ $envArgvQ /bin/bash -lc $cmdQ")
             } else {
-                appendLine("exec setsid chroot $rootfsQ $envArgvQ /bin/bash -l")
+                appendLine("exec chroot $rootfsQ $envArgvQ /bin/bash -l")
             }
         }
         // Write+flush; intentionally don't close (exec replaces the
@@ -83,6 +91,77 @@ class ChrootMethod(context: Context) : InstallationMethod {
         val w = proc.outputStream.bufferedWriter()
         w.write(script); w.write("\n"); w.flush()
         return proc
+    }
+
+    /**
+     * Interactive terminal. The pty pair is owned by the app (termux
+     * JNI); its child is `su`, which enters a private mount namespace,
+     * runs the chroot bind-mount script, and execs the distro shell.
+     *
+     * No `setsid` here: forkpty already made the child a session leader
+     * with the pty as its controlling terminal, and the in-rootfs shell
+     * needs that for job control. The mount script goes through a file,
+     * not stdin — stdin is the pty, so pre-feeding the script there
+     * would echo it and the shell would consume it as user input.
+     */
+    override fun ptyShellExec(
+        rootfs: String,
+        graphics: GraphicsBackend?,
+        command: String?,
+    ): TerminalCapableMethod.PtyExec {
+        store.idForRootfs(rootfs)?.let { DistroBusy.check(it) }
+        LinkerConfig.install(rootfs)
+        val andoHostDir = store.andoHostDir(rootfs)
+        val rootfsQ = Sh.quote(rootfs)
+        val envArgvQ = RootfsEnv.envArgv(
+            RootfsEnv.Method.CHROOT,
+            graphics ?: Settings.graphicsBackend,
+        ).joinToString(" ") { Sh.quote(it) }
+        val execLine = if (command != null) {
+            "exec chroot $rootfsQ $envArgvQ /bin/bash -lc ${Sh.quote(command)}"
+        } else {
+            "exec chroot $rootfsQ $envArgvQ /bin/bash -l"
+        }
+        val script = buildString {
+            appendLine("set -eu")
+            appendLine(
+                ChrootMounter.mountScript(rootfs, appPaths.shareDir.absolutePath, andoHostDir),
+            )
+            appendLine(execLine)
+        }
+        val scriptFile = File.createTempFile("chroot-pty-", ".sh", appPaths.cacheDir)
+        scriptFile.writeText(script)
+        return TerminalCapableMethod.PtyExec(
+            argv = listOf(
+                "/system/bin/su",
+                "-c",
+                "exec /system/bin/unshare -m -- /system/bin/sh " +
+                    Sh.quote(scriptFile.absolutePath),
+            ),
+            hostEnv = listOf("PATH=/system/bin:/system/xbin:/product/bin"),
+            cwd = rootfs,
+        )
+    }
+
+    override fun signalPty(pid: Int, signal: Int) {
+        if (pid <= 0) return
+        val name = when (signal) {
+            OsConstants.SIGHUP -> "HUP"
+            OsConstants.SIGTERM -> "TERM"
+            OsConstants.SIGKILL -> "KILL"
+            else -> signal.toString()
+        }
+        // The pty child is `su` (root) and the chroot shell under it is
+        // root too; the app cannot signal either. forkpty made the child
+        // a session leader and the entry script does not setsid, so
+        // -pid addresses the whole pty process group. Fall back to the
+        // bare pid if the group kill is refused.
+        Thread {
+            Su.run(
+                "/system/bin/kill -$name -- -$pid 2>/dev/null || " +
+                    "/system/bin/kill -$name $pid 2>/dev/null",
+            )
+        }.start()
     }
 
     /** Delegates to [Archive.extractAsRoot] (the historical path). */

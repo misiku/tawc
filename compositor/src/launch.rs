@@ -37,6 +37,31 @@ pub fn session_of(pid: i32) -> Option<i32> {
     rest.split_whitespace().nth(3)?.parse().ok()
 }
 
+/// Parent pid (`/proc/<pid>/stat` field 4) of a process.
+fn parent_of(pid: i32) -> Option<i32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// `pid` and its ancestors, nearest first, capped against cycles.
+fn ancestors_of(pid: i32) -> Vec<i32> {
+    let mut out = Vec::new();
+    let mut cur = pid;
+    for _ in 0..64 {
+        if cur <= 0 || out.contains(&cur) {
+            break;
+        }
+        out.push(cur);
+        let Some(parent) = parent_of(cur) else { break };
+        if parent <= 1 || parent == cur {
+            break;
+        }
+        cur = parent;
+    }
+    out
+}
+
 impl TawcState {
     /// Reserve `host` for a launch and return its activation token.
     pub fn reserve_launch(
@@ -95,8 +120,26 @@ impl TawcState {
         if self.single_activity_mode || self.pending_launches.is_empty() {
             return None;
         }
-        let sid = session_of(pid)?;
-        self.claim_launch(&Fact::Session(sid))
+        if let Some(sid) = session_of(pid) {
+            if let Some(host) = self.claim_launch(&Fact::Session(sid)) {
+                return Some(host);
+            }
+        }
+        // A wrapper may put the command in a child session while the
+        // spawned pid stays an ancestor (and its /proc is readable).
+        // chroot cannot use this: its su wrapper detaches and the guest's
+        // su-domain /proc entries are unreadable from the app domain, so
+        // EntryLauncher leaves the sid unset and the app_id fallback
+        // claims the window instead.
+        let chain = ancestors_of(pid);
+        if chain.is_empty() {
+            return None;
+        }
+        let host = self.claim_launch(&Fact::Ancestor(&chain));
+        if host.is_some() {
+            info!("launch matched by ancestry of pid {pid}");
+        }
+        host
     }
 
     pub fn claim_launch_for_client(&mut self, client: &Client) -> Option<ActivityId> {

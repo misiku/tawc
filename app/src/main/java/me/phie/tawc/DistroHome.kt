@@ -10,7 +10,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.termux.terminal.TerminalSession
 import me.phie.tawc.install.distro.DistroRegistry
 import me.phie.tawc.install.Installation
-import me.phie.tawc.install.PtyCapableMethod
+import me.phie.tawc.install.TerminalCapableMethod
 import me.phie.tawc.launcher.AppsPane
 import me.phie.tawc.terminal.TerminalPane
 import me.phie.tawc.terminal.TerminalSessions
@@ -34,7 +34,7 @@ import me.phie.tawc.ui.paneTopRowHeightPx
 internal class DistroHome(
     private val activity: AppCompatActivity,
     inst: Installation,
-    method: PtyCapableMethod?,
+    private val method: TerminalCapableMethod?,
     private val host: Host,
 ) : TerminalPane.Host {
 
@@ -151,7 +151,7 @@ internal class DistroHome(
     fun openTerminal(command: TerminalPane.CommandTab? = null) {
         val pane = terminal ?: return
         val session = pane.spawn(command) ?: return // toast shown
-        TerminalSessions.add(installId, session)
+        TerminalSessions.add(installId, session, method)
         val index = sessions().size - 1
         bar.addTab(pane.labelFor(session, index))
         selectTerminal(index)
@@ -171,7 +171,7 @@ internal class DistroHome(
         if (session.isRunning && session.pid > 0) {
             // The exit lands back in onSessionExited, which removes the
             // tab.
-            session.finishIfRunning()
+            TerminalSessions.finish(session)
         } else {
             // Already-dead shell (race window before onSessionFinished,
             // or a never-started session): drop the tab directly.

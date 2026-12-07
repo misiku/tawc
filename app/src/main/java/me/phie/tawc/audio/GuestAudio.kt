@@ -8,10 +8,13 @@ import android.util.Log
 import me.phie.tawc.AppPaths
 import me.phie.tawc.Settings
 import me.phie.tawc.compositor.CompositorService
+import me.phie.tawc.install.ChrootMethod
 import me.phie.tawc.install.DistroBusy
 import me.phie.tawc.install.Installation
 import me.phie.tawc.install.InstallationMethod
 import me.phie.tawc.install.InstallationStore
+import me.phie.tawc.install.Sh
+import me.phie.tawc.install.Su
 import me.phie.tawc.session.Reason
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -39,6 +42,8 @@ internal object GuestAudio {
         val process: Process,
         val endpoint: File,
         val pidFile: File,
+        /** The daemon runs in the su domain (chroot): signal it via su. */
+        val chroot: Boolean,
     )
 
     private val lock = Any()
@@ -61,7 +66,9 @@ internal object GuestAudio {
                 // lifetime. Android's process reaper/cleanup ties the
                 // child to the spawning thread; returning here gets the
                 // guest SIGKILLed a few milliseconds after exec.
-                sessions[id]?.process?.waitFor()
+                // chroot's su wrapper detaches and exits immediately,
+                // so there is nothing to wait for.
+                sessions[id]?.takeIf { !it.chroot }?.process?.waitFor()
             } catch (_: InterruptedException) {
             } catch (t: Throwable) {
                 Log.w(TAG, "audio start failed: ${t.message}")
@@ -86,7 +93,7 @@ internal object GuestAudio {
         thread(name = "tawc-audio-start-now", isDaemon = true) {
             try {
                 start(app, method, store.rootfsDir(id).absolutePath, withBridge, scriptOverride)
-                sessions[id]?.process?.waitFor()
+                sessions[id]?.takeIf { !it.chroot }?.process?.waitFor()
             } catch (_: InterruptedException) {
             } catch (t: Throwable) {
                 Log.w(TAG, "audio start failed: ${t.message}")
@@ -95,7 +102,7 @@ internal object GuestAudio {
         val deadline = SystemClock.elapsedRealtime() + 8_000
         while (SystemClock.elapsedRealtime() < deadline) {
             val s = sessions[id]
-            if (s != null && alive(s.process)) return status(id)
+            if (s != null && alive(s)) return status(id)
             Thread.sleep(50)
         }
         return status(id)
@@ -110,15 +117,28 @@ internal object GuestAudio {
         // on Android.
         val pid = readPid(session.pidFile)
         if (pid > 0) {
-            try {
-                Os.kill(-pid, OsConstants.SIGTERM)
-            } catch (_: Exception) {
-                session.process.destroy()
-            }
-            if (!session.process.waitFor(2, TimeUnit.SECONDS)) {
+            // chroot's daemon runs in the su domain; untrusted_app
+            // cannot signal it (avc: denied { signal }), so go through
+            // su like TerminalCapableMethod.signalPty does.
+            val sent = if (session.chroot) {
+                signalGroup(pid, "TERM")
+            } else {
                 try {
-                    Os.kill(-pid, OsConstants.SIGKILL)
+                    Os.kill(-pid, OsConstants.SIGTERM)
+                    true
                 } catch (_: Exception) {
+                    false
+                }
+            }
+            if (!sent) session.process.destroy()
+            if (!session.process.waitFor(2, TimeUnit.SECONDS)) {
+                if (session.chroot) {
+                    signalGroup(pid, "KILL")
+                } else {
+                    try {
+                        Os.kill(-pid, OsConstants.SIGKILL)
+                    } catch (_: Exception) {
+                    }
                 }
                 session.process.destroy()
             }
@@ -126,6 +146,16 @@ internal object GuestAudio {
             session.process.destroy()
         }
         cleanup(id, session.process)
+    }
+
+    /** Kill the guest process group via su (the chroot daemon's domain). */
+    private fun signalGroup(pid: Int, signal: String): Boolean = try {
+        Su.run(
+            "/system/bin/kill -$signal -- -$pid 2>/dev/null || " +
+                "/system/bin/kill -$signal $pid 2>/dev/null",
+        ).ok
+    } catch (_: Throwable) {
+        false
     }
 
     fun stopAll() {
@@ -145,7 +175,7 @@ internal object GuestAudio {
             if (s == null) {
                 "guest=$key alive=false pid=-1 endpoint=- $bridge"
             } else {
-                "guest=$key alive=${alive(s.process)} " +
+                "guest=$key alive=${alive(s)} " +
                     "pid=${readPid(s.pidFile)} " +
                     "endpoint=${s.endpoint.absolutePath} $bridge"
             }
@@ -153,6 +183,9 @@ internal object GuestAudio {
     }
 
     fun installed(rootfs: File): Boolean = File(rootfs, "usr/bin/pulseaudio").exists()
+
+    /** Live FIFO for [id] (chroot uses a per-start name), if any. */
+    fun endpoint(id: String): File? = synchronized(lock) { sessions[id]?.endpoint }
 
     private fun start(
         context: Context,
@@ -184,18 +217,39 @@ internal object GuestAudio {
             if (sessions.containsKey(id) || starting.contains(id)) return
             starting.add(id)
             try {
-            val endpoint = AppPaths.from(app).audioOut(id)
-            val pidFile = File(endpoint.absolutePath + ".pid")
+            val fixedEndpoint = AppPaths.from(app).audioOut(id)
+            val chroot = method.key == ChrootMethod.KEY
+            // chroot's daemon runs in the su domain, so a FIFO it
+            // creates lacks the app's MCS categories and the app process
+            // cannot open it. Use a per-start endpoint that the app
+            // creates first; the daemon (which can open app-labelled
+            // files) reuses that inode.
+            val endpoint = if (chroot) {
+                File(
+                    fixedEndpoint.parentFile,
+                    "audio-out-$id-${java.lang.Long.toHexString(System.nanoTime())}",
+                )
+            } else {
+                fixedEndpoint
+            }
+            val pidFile = File(fixedEndpoint.absolutePath + ".pid")
             if (!FifoEndpoint.isFifo(endpoint)) FifoEndpoint.delete(endpoint)
+            if (chroot) FifoEndpoint.ensure(endpoint)
             FifoEndpoint.delete(pidFile)
+            val guestFifo = "/usr/share/tawc/${endpoint.name}"
             val process = try {
-                val script = scriptOverride ?: supervisorScript(id)
+                val script = scriptOverride ?: supervisorScript(id, guestFifo)
+                val command = if (chroot) {
+                    chrootSupervisorCommand(rootfs, id, script, guestFifo)
+                } else {
+                    script
+                }
                 Log.i(TAG, "[$id] starting PulseAudio")
                 me.phie.tawc.install.UserRootfsSession.startInside(
                     app,
                     method,
                     rootfs,
-                    script,
+                    command,
                     graphics = null,
                     label = "audio $id",
                     reason = Reason.Audio(id),
@@ -206,20 +260,25 @@ internal object GuestAudio {
                 FifoEndpoint.delete(pidFile)
                 throw t
             }
-            val session = Session(process, endpoint, pidFile)
+            val session = Session(process, endpoint, pidFile, chroot)
             sessions[id] = session
-            thread(name = "tawc-audio-wait-$id", isDaemon = true) {
-                try {
-                    process.waitFor()
-                } catch (_: InterruptedException) {
-                } finally {
-                    val code = runCatching { process.exitValue() }.getOrNull()
-                    val guestLog = runCatching {
-                        File(rootfs, "tmp/tawc-audio.log").takeIf { it.exists() }
-                            ?.readText()?.takeLast(800)
-                    }.getOrNull()
-                    Log.i(TAG, "[$id] pulseaudio exited code=$code log=$guestLog")
-                    cleanup(id, process)
+            // chroot's su wrapper exits as soon as the command is
+            // detached; that is not the daemon exiting. The session
+            // stays until stop() (or the next start's orphan sweep).
+            if (!chroot) {
+                thread(name = "tawc-audio-wait-$id", isDaemon = true) {
+                    try {
+                        process.waitFor()
+                    } catch (_: InterruptedException) {
+                    } finally {
+                        val code = runCatching { process.exitValue() }.getOrNull()
+                        val guestLog = runCatching {
+                            File(rootfs, "tmp/tawc-audio.log").takeIf { it.exists() }
+                                ?.readText()?.takeLast(800)
+                        }.getOrNull()
+                        Log.i(TAG, "[$id] pulseaudio exited code=$code log=$guestLog")
+                        cleanup(id, process)
+                    }
                 }
             }
             Log.i(TAG, "[$id] pulseaudio started")
@@ -261,6 +320,11 @@ internal object GuestAudio {
         false
     }
 
+    /** chroot's su wrapper exits by design; use the daemon's files. */
+    private fun alive(session: Session): Boolean =
+        if (session.chroot) session.pidFile.exists() || session.endpoint.exists()
+        else alive(session.process)
+
     private fun readPid(file: File): Int {
         return try {
             file.readText().trim().toIntOrNull() ?: -1
@@ -269,9 +333,50 @@ internal object GuestAudio {
         }
     }
 
-    private fun supervisorScript(id: String): String = """
+    /**
+     * chroot guests run as uid 0. PulseAudio as root cannot access the
+     * app-owned HOME (it exits with "Home directory not accessible"),
+     * and its 0700 runtime dir would be unreachable for the app-uid
+     * Chromium the launcher now drops to. Materialise the script and
+     * run it as the app uid, mirroring tawcroot/proot. The root-side
+     * prelude hands the runtime dir back and clears a stale root-owned
+     * pulse dir; the DBus `bus`/`dbus-1` entries are left alone.
+     */
+    private fun chrootSupervisorCommand(
+        rootfs: String,
+        id: String,
+        script: String,
+        guestFifo: String,
+    ): String {
+        val uid = android.os.Process.myUid()
+        val name = "tawc-audio-supervisor-$id.sh"
+        File(rootfs, "tmp/$name").writeText(script)
+        val fifoQ = Sh.quote(guestFifo)
+        // The app pre-created guestFifo (app MCS categories); drop only
+        // stale FIFOs from earlier starts. chown/rm run as root because
+        // old daemons' files are in the su domain and the app cannot
+        // unlink them.
+        return "chown $uid:$uid /tmp/tawc-runtime 2>/dev/null || true; " +
+            "rm -rf /tmp/tawc-runtime/pulse; " +
+            "rm -f /usr/share/tawc/audio-out-$id /usr/share/tawc/audio-out-$id.pid; " +
+            "for f in /usr/share/tawc/audio-out-$id-*; do " +
+            "[ \"\$f\" = $fifoQ ] || rm -f \"\$f\"; done; " +
+            "exec setpriv --reuid=$uid --regid=$uid --clear-groups -- " +
+            "/bin/sh /tmp/$name"
+    }
+
+    private fun supervisorScript(id: String, fifo: String): String = """
         export XDG_RUNTIME_DIR=/tmp
         export PULSE_SERVER=unix:$PULSE_SOCKET
+        # su detaches the daemon, so an app restart or a previous start
+        # can leave an orphaned pulseaudio. Stop this distro's previous
+        # daemons before binding the socket. Runs as the app uid (the
+        # same uid as the daemons), which can signal them.
+        for p in /proc/[0-9]*; do
+          [ "${'$'}(cat "${'$'}p/comm" 2>/dev/null)" = pulseaudio ] || continue
+          grep -q -- "audio-out-$id" "${'$'}p/cmdline" 2>/dev/null && \
+            kill "${'$'}{p##*/}" 2>/dev/null
+        done
         mkdir -p $SOCKET_DIR/pulse
         chmod 700 $SOCKET_DIR
         rm -f $PULSE_SOCKET
@@ -280,7 +385,7 @@ internal object GuestAudio {
         echo ${'$'}pgid > /usr/share/tawc/audio-out-$id.pid
         exec pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-target=stderr \
           -L "module-native-protocol-unix socket=$PULSE_SOCKET auth-anonymous=1" \
-          -L "module-pipe-sink file=/usr/share/tawc/audio-out-$id format=s16le rate=48000 channels=2 use_system_clock_for_timing=yes" \
+          -L "module-pipe-sink file=$fifo format=s16le rate=48000 channels=2 use_system_clock_for_timing=yes" \
           >>/tmp/tawc-audio.log 2>&1
     """.trimIndent()
 }

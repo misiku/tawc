@@ -181,7 +181,7 @@ class TawcrootMethod(context: Context) : InstallationMethod, PtyCapableMethod {
         rootfs: String,
         graphics: GraphicsBackend?,
         command: String?,
-    ): PtyCapableMethod.PtyExec {
+    ): TerminalCapableMethod.PtyExec {
         val env = spawnEnvelope(rootfs, graphics)
         val argv = buildList {
             addAll(env.argv)
@@ -195,7 +195,7 @@ class TawcrootMethod(context: Context) : InstallationMethod, PtyCapableMethod {
                 add("-l")
             }
         }
-        return PtyCapableMethod.PtyExec(argv, env.hostEnv, env.cwd)
+        return TerminalCapableMethod.PtyExec(argv, env.hostEnv, env.cwd)
     }
 
     /**

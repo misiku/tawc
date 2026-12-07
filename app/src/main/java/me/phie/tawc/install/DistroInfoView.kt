@@ -15,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import me.phie.tawc.R
 import me.phie.tawc.install.distro.Distro
 import me.phie.tawc.install.distro.DistroRegistry
@@ -205,10 +207,15 @@ class DistroInfoView(private val activity: AppCompatActivity) {
             )
         }
         if (installation.state == Installation.State.READY) {
-            convertTarget(installation.method)?.let { target ->
+            val targets = convertTargets(installation.method)
+            if (targets.isNotEmpty()) {
                 content.addView(
                     activity.tonalButton(getString(R.string.action_change_method)) {
-                        confirmConvert(installation, target)
+                        if (targets.size == 1) {
+                            confirmConvert(installation, targets[0])
+                        } else {
+                            chooseConvertTarget(installation, targets)
+                        }
                     },
                     verticalLp(MATCH_PARENT, WRAP_CONTENT, bottomMargin = pad / 2),
                 )
@@ -220,36 +227,51 @@ class DistroInfoView(private val activity: AppCompatActivity) {
         )
     }
 
-    /** The method a READY slot can switch to, or null when the build /
-     *  device can't run it. */
-    private fun convertTarget(source: String): String? {
-        val target = when (source) {
-            TawcrootMethod.KEY -> ProotMethod.KEY
-            ProotMethod.KEY -> TawcrootMethod.KEY
-            else -> return null
-        }
-        if (!EnabledMethods.isEnabled(target)) return null
-        if (InstallationMethod.forKey(activity, target)?.isAvailable(activity) != true) return null
-        return target
+    /** Methods this READY slot can switch to. This is deliberately a
+     *  cheap enabled-build check: `isAvailable()` (root probe) can block
+     *  or prompt, so it runs in [confirmConvert]'s IO half only. */
+    private fun convertTargets(source: String): List<String> =
+        EnabledMethods.keys.filter { it != source && EnabledMethods.isEnabled(it) }
+
+    private fun chooseConvertTarget(installation: Installation, targets: List<String>) {
+        val names = targets.map { key ->
+            InstallationMethod.forKey(activity, key)?.displayName ?: key
+        }.toTypedArray()
+        MaterialAlertDialogBuilder(activity)
+            .setTitle(getString(R.string.action_change_method))
+            .setItems(names) { _, which -> confirmConvert(installation, targets[which]) }
+            .setNegativeButton(getString(R.string.action_cancel), null)
+            .show()
     }
 
     private fun confirmConvert(installation: Installation, targetKey: String) {
-        when (val verdict = MethodConverter.plan(activity, installation, targetKey)) {
-            is MethodConverter.Verdict.Rejected -> {
-                MaterialAlertDialogBuilder(activity)
-                    .setMessage(verdict.reason)
-                    .setPositiveButton(android.R.string.ok, null)
-                    .show()
-                return
+        activity.lifecycleScope.launch {
+            // `Su.rootAvailable()` may prompt Magisk / take seconds;
+            // never run the plan on the UI thread.
+            val verdict = withContext(Dispatchers.IO) {
+                MethodConverter.plan(activity, installation, targetKey)
             }
-            is MethodConverter.Verdict.Allowed -> Unit
+            when (verdict) {
+                is MethodConverter.Verdict.Rejected -> {
+                    MaterialAlertDialogBuilder(activity)
+                        .setMessage(verdict.reason)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show()
+                }
+                is MethodConverter.Verdict.Allowed -> {
+                    showConvertConfirm(installation, targetKey)
+                }
+            }
         }
+    }
+
+    private fun showConvertConfirm(installation: Installation, targetKey: String) {
         val targetName = InstallationMethod.forKey(activity, targetKey)?.displayName ?: targetKey
         val message = getString(
-            if (targetKey == ProotMethod.KEY) {
-                R.string.convert_dialog_message_to_proot
-            } else {
-                R.string.convert_dialog_message_to_tawcroot
+            when (targetKey) {
+                ProotMethod.KEY -> R.string.convert_dialog_message_to_proot
+                ChrootMethod.KEY -> R.string.convert_dialog_message_to_chroot
+                else -> R.string.convert_dialog_message_to_tawcroot
             },
         )
         MaterialAlertDialogBuilder(activity)

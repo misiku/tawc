@@ -99,7 +99,8 @@ internal object AudioActions {
     private object BridgeStartAction : BrokerAction {
         override fun run(args: Map<String, String>, ctx: ActionContext): Int {
             val id = idArg(args, ctx, "audio-bridge-start") ?: return 2
-            val fifo = AppPaths.from(ctx.appContext).audioOut(id)
+            val fifo = GuestAudio.endpoint(id)
+                ?: AppPaths.from(ctx.appContext).audioOut(id)
             // Never unlink an existing endpoint: the guest daemon has
             // it open, and a new inode would leave the reader polling a
             // FIFO nobody writes to.

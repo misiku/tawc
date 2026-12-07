@@ -36,10 +36,13 @@ internal object DistroQuiesce {
         }
         val installDir = store.installationDir(id)
         val rootfs = store.rootfsDir(id).absolutePath
+        // chroot guests run as root and are invisible to the app-uid
+        // scanner; derive the behaviour from the recorded method.
+        val chroot = store.load(id)?.method == ChrootMethod.KEY
         ProcessScanner.killAllInRootfs(
             rootfsPath = rootfs,
             installId = id,
-            includeChroot = false,
+            includeChroot = chroot,
             extraCmdlinePath = installDir.absolutePath,
             log = { log("[$tag] kill: $it") },
         )

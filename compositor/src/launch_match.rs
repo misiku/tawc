@@ -17,6 +17,11 @@ pub enum Fact<'a> {
     /// Session id of the window's process. Covers wrapper scripts and
     /// forking launchers.
     Session(i32),
+    /// The window process's ancestor pids, including itself. Covers
+    /// wrapper launches whose recorded spawn pid is an ancestor of the
+    /// window process but not its session id (requires readable /proc;
+    /// chroot uses the app_id fallback instead).
+    Ancestor(&'a [i32]),
     /// The window's app_id / WM_CLASS. Weak: only launches whose session
     /// is unknown or gone may match, so a second window of an app that is
     /// already running doesn't steal a fresh launch.
@@ -32,6 +37,7 @@ pub fn find(
 ) -> Option<usize> {
     candidates.iter().position(|c| match *fact {
         Fact::Session(sid) => c.sid == Some(sid),
+        Fact::Ancestor(chain) => c.sid.map_or(false, |sid| chain.contains(&sid)),
         Fact::AppId(app_id) => {
             (c.sid.is_none() || c.exited) && !app_id.is_empty() && app_matches(c.desktop_id, app_id)
         }
@@ -80,6 +86,13 @@ mod tests {
         assert_eq!(find(&c, &Fact::AppId("firefox"), eq), Some(1));
         assert_eq!(find(&c, &Fact::AppId("GIMP"), eq), Some(2));
         assert_eq!(find(&c, &Fact::AppId(""), eq), None);
+    }
+
+    #[test]
+    fn ancestor_matches_spawn_pid() {
+        let c = [cand(Some(10), false, "a"), cand(Some(20), true, "b")];
+        assert_eq!(find(&c, &Fact::Ancestor(&[99, 20, 7]), eq), Some(1));
+        assert_eq!(find(&c, &Fact::Ancestor(&[99, 7]), eq), None);
     }
 
     #[test]

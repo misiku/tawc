@@ -316,6 +316,7 @@
     <string name="convert_dialog_title">Switch %1$s to %2$s?</string>
     <string name="convert_dialog_message_to_proot">proot supports SysV IPC, so package builds such as makepkg, AUR helpers and dpkg-buildpackage work. It is slower than tawcroot because every syscall is intercepted via ptrace. External file access (binds) is not supported. Programs running in this distro will be closed.</string>
     <string name="convert_dialog_message_to_tawcroot">tawcroot is faster, but it has no SysV IPC, so makepkg and AUR helpers will not work. External file access set up for tawcroot is restored. Programs running in this distro will be closed.</string>
+    <string name="convert_dialog_message_to_chroot">chroot runs the rootfs with a real chroot as root, without syscall translation. It only works on rooted devices and is a debug-only method. Files the app placed stay app-owned; files created inside the chroot by root processes are root-owned. Switching back to proot/tawcroot needs root to fix ownership. External file access (binds) is not supported. Programs running in this distro will be closed.</string>
     <string name="convert_dialog_continue">Switch</string>
     <string name="convert_reject_state">Only READY installations can be converted (currently %1$s).</string>
     <string name="convert_reject_method">Cannot convert %1$s to %2$s.</string>
@@ -324,6 +325,9 @@
     <string name="convert_reject_unavailable">%1$s is not available on this device.</string>
     <string name="convert_reject_external_binds">proot does not support external file access (binds). Remove them in Manage binds first.</string>
     <string name="convert_reject_packages">The packages bootstrap flavor cannot be converted to proot.</string>
+    <string name="convert_reject_external_binds_chroot">chroot does not support external file access (binds). Remove them in Manage binds first.</string>
+    <string name="convert_reject_packages_chroot">The packages bootstrap flavor can only stay on tawcroot.</string>
+    <string name="convert_reject_root_unavailable">root (su) is unavailable, so a chroot installation cannot be converted without it.</string>
     <string name="convert_reject_missing_target">No target method was given.</string>
     <string name="convert_reject_missing">Installation not found.</string>
     <string name="operation_title_audio">Install audio support for %1$s</string>

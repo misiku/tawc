@@ -44,7 +44,7 @@ import me.phie.tawc.install.InstallActivity
 import me.phie.tawc.install.Installation
 import me.phie.tawc.install.InstallationMethod
 import me.phie.tawc.install.InstallationStore
-import me.phie.tawc.install.PtyCapableMethod
+import me.phie.tawc.install.TerminalCapableMethod
 import me.phie.tawc.install.distro.DistroRegistry
 import me.phie.tawc.install.showRunCommandDialog
 import me.phie.tawc.remote.RemoteAccessActivity
@@ -334,9 +334,9 @@ class MainActivity : AppCompatActivity() {
 
     /** The install's method if it can host the terminal: READY and
      *  pty-capable (tawcroot/proot; chroot spawns via su). */
-    private fun terminalMethod(inst: Installation?): PtyCapableMethod? {
+    private fun terminalMethod(inst: Installation?): TerminalCapableMethod? {
         if (inst == null || inst.state != Installation.State.READY) return null
-        return InstallationMethod.forKey(this, inst.method) as? PtyCapableMethod
+        return InstallationMethod.forKey(this, inst.method) as? TerminalCapableMethod
     }
 
     private fun onSelectionChanged() {

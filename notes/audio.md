@@ -62,7 +62,28 @@ exec pulseaudio -n --daemonize=no --exit-idle-time=-1 \
 `auth-anonymous=1` is safe: the socket lives in an app-private 0700
 directory inside the rootfs. `PULSE_SERVER` and `PULSE_RUNTIME_PATH` are
 set for every guest spawn in `RootfsEnv`, so no per-app configuration
-is needed. The server keeps logs in `/tmp/tawc-audio.log` (guest).
+is needed. The server keeps logs in `/tmp/tawc-audio.log` (guest). Each start's
+supervisor script first stops any previous `pulseaudio` for the distro:
+chroot's `su` detaches the daemon, so an app restart can orphan one.
+
+Under chroot the supervisor is materialised as
+`/tmp/tawc-audio-supervisor-<id>.sh` and run via
+`setpriv --reuid=<app uid> --regid=<app uid> --clear-groups --`.
+chroot guests are real uid 0; PulseAudio as root cannot read the
+app-owned HOME (`Home directory not accessible`) and would create a
+root-only `/tmp/tawc-runtime`, which the dropped-uid Chromium cannot
+traverse. The daemon also runs in the `su` SELinux domain, so files it
+creates lack the app's MCS categories. The FIFO is therefore
+**pre-created by the app process** under a per-start name
+(`audio-out-<id>-<nonce>`) and the daemon reuses that inode; a
+daemon-created FIFO is unreadable by the app (`avc: denied { write }
+... tclass=fifo_file`). A root-side prelude removes old FIFOs (except
+the current name) and the legacy fixed name, chowns
+`/tmp/tawc-runtime` to the app uid, and clears a stale `pulse/` dir (the
+DBus `bus`/`dbus-1` entries are left alone). `GuestAudio.stop` signals
+the su-domain daemon through `Su.run` (`kill -TERM/-KILL -- -pgid`),
+because untrusted_app cannot signal it. tawcroot/proot already run the
+daemon as the app uid.
 
 The daemon is started on demand by `UserRootfsSession.startInside`
 (GUI launches, broker commands) and `TerminalPane.spawn` (interactive
@@ -165,8 +186,9 @@ distro supports audio (`AudioSupport`).
 - Running PulseAudio as "root" (the fake root) prints a warning; D-Bus
   and RTKit are absent, so it runs with normal scheduling. Both are
   harmless.
-- chroot's `/dev/shm` comes from the host; the debug method is not part
-  of the release acceptance matrix.
+- chroot's `/dev/shm` is a private tmpfs mounted by `ChrootMounter`
+  (Android's `/dev` has no shm dir); the debug method is not part of the
+  release acceptance matrix.
 
 ## Debug surfaces
 

@@ -15,7 +15,8 @@ sits under the install dir) is the backstop if the invariant is ever
 broken (e.g. external binds wired into chroot's real mounts). The
 chroot debug method uses real mounts and deliberately does not get
 these binds until its uninstall interaction is reviewed; proot doesn't
-need them for any dev-loop purpose.
+need them for any dev-loop purpose. Method conversion therefore rejects
+a chroot or proot target while the slot has external binds.
 
 ## Permission model
 

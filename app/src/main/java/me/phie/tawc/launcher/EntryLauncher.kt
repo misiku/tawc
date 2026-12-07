@@ -2,6 +2,7 @@ package me.phie.tawc.launcher
 
 import android.content.Context
 import android.content.Intent
+import android.os.Process
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,12 +16,13 @@ import me.phie.tawc.R
 import me.phie.tawc.Settings
 import me.phie.tawc.compositor.CompositorActivity
 import me.phie.tawc.compositor.NativeBridge
+import me.phie.tawc.install.ChrootMethod
 import me.phie.tawc.install.Installation
 import me.phie.tawc.install.InstallationMethod
 import me.phie.tawc.install.InstallationStore
 import me.phie.tawc.install.MethodRunHelper
 import me.phie.tawc.install.Sh
-import me.phie.tawc.install.PtyCapableMethod
+import me.phie.tawc.install.TerminalCapableMethod
 import me.phie.tawc.install.UserRootfsSession
 import me.phie.tawc.install.distro.DistroRegistry
 
@@ -91,7 +93,7 @@ object EntryLauncher {
         }
         val graphics = graphicsFor(entry)
         if (entry.terminal) {
-            if (method is PtyCapableMethod) {
+            if (method is TerminalCapableMethod) {
                 val command = envPrefix(entry.env) + entry.exec
                 appContext.startActivity(
                     MainActivity.commandIntent(appContext, inst.id, command, entry.name.ifEmpty { entry.id }, graphics)
@@ -172,6 +174,13 @@ object EntryLauncher {
                     guiCommand(
                         entry.exec, token, entry.env, Settings.outputScale,
                         zinkGpu = backend == GraphicsBackend.LIBHYBRIS_ZINK,
+                        // chroot runs guests as uid 0. Chromium-family
+                        // zygotes drop all capabilities, and this kernel
+                        // then refuses fork/clone (EAGAIN) for uid 0, so
+                        // the GPU/renderer processes die. Run them as the
+                        // app uid, which is also the owner of a converted
+                        // rootfs and of the Wayland/X11 sockets.
+                        dropUid = if (method.key == ChrootMethod.KEY) Process.myUid() else null,
                     ),
                     graphics,
                 )
@@ -191,12 +200,23 @@ object EntryLauncher {
                 return@launch
             }
             // startInside's spawn calls setsid() itself (tawcroot -s), so
-            // the session id is the pid.
-            val sid = MethodRunHelper.pidOf(proc)
+            // the session id is the pid. chroot goes through su, whose
+            // command wrapper detaches and exits immediately; its guest
+            // also runs in the su SELinux domain, whose /proc entries the
+            // app cannot read. Leave the launch sid unset there so the
+            // compositor falls back to app_id/WM_CLASS matching.
+            val chroot = method.key == ChrootMethod.KEY
+            val sid = if (chroot) -1 else MethodRunHelper.pidOf(proc)
             if (token != null && sid > 0) NativeBridge.nativeUpdateLaunch(launch.id, sid, false)
             val code = runCatching {
                 MethodRunHelper.collectProcess(proc, launch::appendLog, keepOutput = false).exitCode
             }.getOrElse { -1 }
+            if (chroot && code == 0) {
+                // The su wrapper's clean exit only means the detached
+                // guest is running: keep the splash waiting for the
+                // window (or the 20 s timeout) instead of Quit/Exited.
+                return@launch
+            }
             if (token != null) NativeBridge.nativeUpdateLaunch(launch.id, sid, true)
             val alive = sid > 0 && LaunchRegistry.sessionAlive(sid)
             LaunchRegistry.dispatch(launch.id, LaunchEvent.Exited(code, alive))
@@ -225,6 +245,9 @@ object EntryLauncher {
      * unless the entry already chose an ozone platform; the X11 wheel
      * workaround comes with it. `--force-device-scale-factor` is left out:
      * Xwayland's Xft.dpi already gives Chromium the GUI scale.
+     *
+     * [dropUid] wraps matching Chromium-family entries in `setpriv`
+     * (chroot guests otherwise run as root; see the call site).
      */
     internal fun guiCommand(
         exec: String,
@@ -232,6 +255,7 @@ object EntryLauncher {
         vars: Map<String, String> = emptyMap(),
         deviceScaleFactor: Float = 1f,
         zinkGpu: Boolean = false,
+        dropUid: Int? = null,
     ): String {
         val tail = "</dev/null 2>&1"
         val env = envPrefix(vars) + (activationToken?.let {
@@ -287,11 +311,29 @@ object EntryLauncher {
         } else {
             ""
         }
-        val probe = "_tawc_ns=; if _p=$(command -v -- ${Sh.quote(argv0)}) && " +
+        // chroot runs guests as uid 0; Chromium's zygote drops all
+        // capabilities before forking children, after which this kernel
+        // refuses fork/clone for uid 0 (EAGAIN) and the GPU/renderer
+        // processes die. Run Chromium-family entries as the app uid
+        // instead (it owns a converted rootfs and the Wayland/X11
+        // sockets). Only applied inside the pak-probe branch, so other
+        // GUI clients keep their usual root identity.
+        // Keep the V4L2 decoder node's group so the app-uid process can
+        // still open /dev/video32 for hardware decode (notes/chroot.md;
+        // the node is root:<video group> 0660). Falls back to the app
+        // uid on devices without that node.
+        val drop = if (dropUid != null) {
+            " _tawc_run=\"setpriv --reuid=$dropUid --regid=$dropUid" +
+                " --groups=\$(stat -c %g /dev/video32 2>/dev/null || echo $dropUid) --\";"
+        } else {
+            ""
+        }
+        val probe = "_tawc_ns=; _tawc_run=; " +
+            "if _p=$(command -v -- ${Sh.quote(argv0)}) && " +
             "_p=$(readlink -f -- \"\$_p\") && " +
             "{ [ -e \"\${_p%/*}/$pak\" ] || [ -e \"/usr/lib/\${_p##*/}/$pak\" ]; }; " +
-            "then$zinkExport _tawc_ns=\"--no-sandbox$forceDpr$legacyScroll$zinkFlags\"; fi; "
-        return "$env$probe$exec \$_tawc_ns $tail"
+            "then$zinkExport _tawc_ns=\"--no-sandbox$forceDpr$legacyScroll$zinkFlags\";$drop fi; "
+        return "$env$probe\$_tawc_run $exec \$_tawc_ns $tail"
     }
 
     /** First word of a desktop-entry Exec line (spec quoting), or null. */
@@ -346,7 +388,7 @@ object EntryLauncher {
             LauncherEntry.Builtin.UPDATE -> DistroRegistry.forInstallation(inst)?.upgradeCommand
             LauncherEntry.Builtin.ADD_ENTRY -> return
         }
-        if (method !is PtyCapableMethod || (builtin == LauncherEntry.Builtin.UPDATE && exec == null)) {
+        if (method !is TerminalCapableMethod || (builtin == LauncherEntry.Builtin.UPDATE && exec == null)) {
             LaunchErrorActivity.start(
                 appContext,
                 appContext.getString(R.string.launcher_launch_failed_title, entry.name),
