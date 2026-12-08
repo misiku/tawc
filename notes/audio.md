@@ -53,7 +53,7 @@ export PULSE_SERVER=unix:/tmp/tawc-runtime/pulse/native
 mkdir -p /tmp/tawc-runtime/pulse && chmod 700 /tmp/tawc-runtime
 rm -f /tmp/tawc-runtime/pulse/native
 read _ _ _ _ pgid _ < /proc/$$/stat
-echo $pgid > /usr/share/tawc/audio-out-<id>.pid
+echo "$$ $pgid" > /usr/share/tawc/audio-out-<id>.pid
 exec pulseaudio -n --daemonize=no --exit-idle-time=-1 \
   -L "module-native-protocol-unix socket=/tmp/tawc-runtime/pulse/native auth-anonymous=1" \
   -L "module-pipe-sink file=/usr/share/tawc/audio-out-<id> format=s16le rate=48000 channels=2"
@@ -81,9 +81,12 @@ daemon-created FIFO is unreadable by the app (`avc: denied { write }
 the current name) and the legacy fixed name, chowns
 `/tmp/tawc-runtime` to the app uid, and clears a stale `pulse/` dir (the
 DBus `bus`/`dbus-1` entries are left alone). `GuestAudio.stop` signals
-the su-domain daemon through `Su.run` (`kill -TERM/-KILL -- -pgid`),
-because untrusted_app cannot signal it. tawcroot/proot already run the
-daemon as the app uid.
+the su-domain daemon through `Su.run`, because untrusted_app cannot
+signal it. The `.pid` file carries both `$$` (the pid PulseAudio keeps
+through `exec`) and the shell's pgrp: only a pgrp the daemon created
+itself (`pgid == pid`, the tawcroot/proot setsid case) is killed as a
+group; otherwise only that pid is signalled. tawcroot/proot already run
+the daemon as the app uid.
 
 The daemon is started on demand by `UserRootfsSession.startInside`
 (GUI launches, broker commands) and `TerminalPane.spawn` (interactive
@@ -141,9 +144,14 @@ and abandons focus after 2 s without non-silent audio.
 
 - `Reason.Audio(distroId)` pins `SessionService` while the daemon runs;
   `SessionService.describe` shows "audio".
-- `GuestAudio.stop(id)` reads the **process-group id** from the `.pid`
-  file (the shell's pgrp, not its pid) and sends `SIGTERM`/`SIGKILL` to
-  `-pgid`. It then stops the reader, deletes the FIFO and pid file, and
+- `GuestAudio.stop(id)` reads the daemon pid and the shell's pgrp from
+  the `.pid` file and sends `SIGTERM`/`SIGKILL` to `-pid` only when the
+  daemon is its own group leader, else to the bare pid. This matters:
+  chroot deliberately has no `setsid`, so its shell inherits the app's
+  process group, and on Android every process forked from zygote —
+  `system_server`, SystemUI, every app — shares that pgrp. A group kill
+  of it took the whole system down when Exit/audio-off stopped a chroot
+  daemon. It then stops the reader, deletes the FIFO and pid file, and
   releases the hold (the `UserRootfsSession` waiter also releases it).
 - `SessionExit` calls `GuestAudio.stopAll()` and
   `AudioBridge.stopAll()` before its generic rootfs kill pass; the

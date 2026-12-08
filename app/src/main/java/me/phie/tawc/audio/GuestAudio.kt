@@ -110,21 +110,28 @@ internal object GuestAudio {
 
     fun stop(id: String) {
         val session = synchronized(lock) { sessions[id] } ?: return
-        // The supervisor writes its process-group id (field 5 of
-        // /proc/$$/stat) to the endpoint's .pid file before exec; a
-        // negative kill takes PulseAudio and the tawcroot/proot leader
-        // down together. The Process object itself doesn't expose a pid
+        // The supervisor writes "$$ pgid" (field 5 of /proc/$$/stat) to
+        // the endpoint's .pid file before exec, so `$$` is the
+        // PulseAudio pid. The Process object itself doesn't expose a pid
         // on Android.
-        val pid = readPid(session.pidFile)
-        if (pid > 0) {
+        val daemon = readPid(session.pidFile)
+        if (daemon != null) {
+            // Only a guest that created its own session (tawcroot/proot
+            // setsid) may be signalled as a group. chroot deliberately
+            // has no setsid, so its shell inherits the app's process
+            // group — on Android that is zygote's group, shared with
+            // system_server, systemui and every app; `kill -- -pgid`
+            // there would SIGTERM the whole system. Signal that daemon's
+            // own pid instead.
+            val group = daemon.pgid == daemon.pid
             // chroot's daemon runs in the su domain; untrusted_app
             // cannot signal it (avc: denied { signal }), so go through
             // su like TerminalCapableMethod.signalPty does.
             val sent = if (session.chroot) {
-                signalGroup(pid, "TERM")
+                signalDaemon(daemon.pid, "TERM", group)
             } else {
                 try {
-                    Os.kill(-pid, OsConstants.SIGTERM)
+                    Os.kill(if (group) -daemon.pid else daemon.pid, OsConstants.SIGTERM)
                     true
                 } catch (_: Exception) {
                     false
@@ -133,10 +140,10 @@ internal object GuestAudio {
             if (!sent) session.process.destroy()
             if (!session.process.waitFor(2, TimeUnit.SECONDS)) {
                 if (session.chroot) {
-                    signalGroup(pid, "KILL")
+                    signalDaemon(daemon.pid, "KILL", group)
                 } else {
                     try {
-                        Os.kill(-pid, OsConstants.SIGKILL)
+                        Os.kill(if (group) -daemon.pid else daemon.pid, OsConstants.SIGKILL)
                     } catch (_: Exception) {
                     }
                 }
@@ -148,14 +155,22 @@ internal object GuestAudio {
         cleanup(id, session.process)
     }
 
-    /** Kill the guest process group via su (the chroot daemon's domain). */
-    private fun signalGroup(pid: Int, signal: String): Boolean = try {
-        Su.run(
-            "/system/bin/kill -$signal -- -$pid 2>/dev/null || " +
-                "/system/bin/kill -$signal $pid 2>/dev/null",
-        ).ok
-    } catch (_: Throwable) {
-        false
+    /**
+     * Kill the guest daemon (or its own process group when [group]) via
+     * su, because it lives in the su domain. [group] must only be true
+     * for a pgid the daemon created itself: Android app processes all
+     * share zygote's process group, so a group kill of an inherited
+     * pgid takes down system_server and the rest of the system.
+     */
+    private fun signalDaemon(pid: Int, signal: String, group: Boolean): Boolean {
+        if (pid <= 1) return false
+        val target = if (group) "-$pid" else "$pid"
+        val fallback = if (group) " || /system/bin/kill -$signal $pid 2>/dev/null" else ""
+        return try {
+            Su.run("/system/bin/kill -$signal -- $target 2>/dev/null$fallback").ok
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun stopAll() {
@@ -176,7 +191,7 @@ internal object GuestAudio {
                 "guest=$key alive=false pid=-1 endpoint=- $bridge"
             } else {
                 "guest=$key alive=${alive(s)} " +
-                    "pid=${readPid(s.pidFile)} " +
+                    "pid=${readPid(s.pidFile)?.pid ?: -1} " +
                     "endpoint=${s.endpoint.absolutePath} $bridge"
             }
         }
@@ -325,12 +340,22 @@ internal object GuestAudio {
         if (session.chroot) session.pidFile.exists() || session.endpoint.exists()
         else alive(session.process)
 
-    private fun readPid(file: File): Int {
-        return try {
-            file.readText().trim().toIntOrNull() ?: -1
-        } catch (_: Exception) {
-            -1
-        }
+    private data class DaemonPid(val pid: Int, val pgid: Int)
+
+    /**
+     * Parse the supervisor's "<pid> <pgid>". A legacy single-number file
+     * named only the process group; without the pid there is no way to
+     * tell a private guest session from the shared Android app group, so
+     * it is treated as unreadable (callers fall back to killing the
+     * spawned process only).
+     */
+    private fun readPid(file: File): DaemonPid? = try {
+        val parts = file.readText().trim().split(Regex("\\s+"))
+        val pid = if (parts.size == 2) parts[0].toIntOrNull() else null
+        val pgid = if (parts.size == 2) parts[1].toIntOrNull() else null
+        if (pid != null && pgid != null && pid > 1 && pgid > 1) DaemonPid(pid, pgid) else null
+    } catch (_: Exception) {
+        null
     }
 
     /**
@@ -382,7 +407,7 @@ internal object GuestAudio {
         rm -f $PULSE_SOCKET
         : >/tmp/tawc-audio.log
         read _ _ _ _ pgid _ < /proc/${'$'}${'$'}/stat
-        echo ${'$'}pgid > /usr/share/tawc/audio-out-$id.pid
+        echo "${'$'}${'$'} ${'$'}pgid" > /usr/share/tawc/audio-out-$id.pid
         exec pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-target=stderr \
           -L "module-native-protocol-unix socket=$PULSE_SOCKET auth-anonymous=1" \
           -L "module-pipe-sink file=$fifo format=s16le rate=48000 channels=2 use_system_clock_for_timing=yes" \
