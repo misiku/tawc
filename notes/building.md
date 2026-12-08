@@ -79,9 +79,10 @@ and each one fails deep into a cross-build rather than up front:
 `wayland` and `libtool`), and the `-dev` split for X11/xcb, which Arch
 does not have at all.
 
-That line covers the `libhybris,cpu` graphics set. The gfxstream and
-libhybris-zink backends additionally need `bindgen` and the Mesa/sysroot
-tooling described below; `proot` builds its own talloc.
+That line covers the libhybris part of the graphics set. The
+libhybris-zink (now release-default) and gfxstream backends additionally
+need `bindgen` and the Mesa/sysroot tooling described below; `proot`
+builds its own talloc.
 
 The host Wayland headers must be ≥ 1.23 — libhybris's Wayland EGL
 platform uses `wl_proxy_get_display`. Debian trixie and Arch are new
@@ -691,9 +692,10 @@ wrapper flags `--no-gfxstream` and `--no-mesa`. Disabling gfxstream
 also disables the compositor crate's kumquat/gfxstream Cargo feature
 and drops `libgfxstream_backend.so`; disabling both gfxstream and
 libhybris-zink skips `scripts/build-mesa-gfxstream.sh` entirely.
-`scripts/build-release-apk.sh` defaults to `libhybris,cpu` so
-production APKs do not ship libhybris-zink or gfxstream/kumquat unless
-`--graphics=...` or `TAWC_RELEASE_GRAPHICS` opts them back in.
+`scripts/build-release-apk.sh` defaults to `libhybris,libhybris-zink,cpu`,
+so production APKs ship the desktop-GL backend but not
+gfxstream/kumquat. Override with `--graphics=...` or
+`TAWC_RELEASE_GRAPHICS`.
 
 `-PtawcAllFilesAccess=false` strips `MANAGE_EXTERNAL_STORAGE` from the
 manifest (build-type overlay `app/src/overlays/no-all-files-access/`)

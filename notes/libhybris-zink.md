@@ -176,10 +176,12 @@ disables this backend at build time. Effect:
   zink-enabled → zink-disabled doesn't strand the user on a backend
   that no longer exists.
 
-Default (`-PtawcGraphics` unset) ships all four backends. The other
-three (`libhybris`, `gfxstream`, `cpu`) always compile in regardless
-of the flag — their footprint is negligible and the gate just hides
-them from the Settings picker when they're omitted from the list.
+Default (`-PtawcGraphics` unset) ships all four backends.
+`scripts/build-release-apk.sh` ships `libhybris,libhybris-zink,cpu`
+(gfxstream stays dev-only). The other three (`libhybris`, `gfxstream`,
+`cpu`) always compile in regardless of the flag — their footprint is
+negligible and the gate just hides them from the Settings picker when
+they're omitted from the list.
 
 ## Env (`RootfsEnv.LIBHYBRIS_ZINK`)
 

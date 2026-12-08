@@ -30,9 +30,10 @@ version statically, because its format demands it:
 `scripts/check-version-sync.sh` verifies it against
 `app/build.gradle.kts`. The F-Droid recipe lives in fdroiddata, whose
 `checkupdates` adds each new tag itself. Its build command must pass
-the same method set as `scripts/build-release-apk.sh`
-(`-PtawcMethods=tawcroot,proot,chroot`); update the fdroiddata MR
-whenever the release method defaults change.
+the same build sets as `scripts/build-release-apk.sh`
+(`-PtawcMethods=tawcroot,proot,chroot`
+`-PtawcGraphics=libhybris,libhybris-zink,cpu`); update the fdroiddata
+MR whenever those release defaults change.
 
 ## Prep steps (agent)
 

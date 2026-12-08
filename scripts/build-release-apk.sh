@@ -37,7 +37,7 @@ KEYSTORE_PATH="${KEYSTORE_PATH:-$HOME/Android/keystore.jks}"
 
 DO_BUILD=1
 PREBUILT_APK=
-GRAPHICS="${TAWC_RELEASE_GRAPHICS:-libhybris,cpu}"
+GRAPHICS="${TAWC_RELEASE_GRAPHICS:-libhybris,libhybris-zink,cpu}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-build) DO_BUILD=0; shift ;;

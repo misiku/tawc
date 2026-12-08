@@ -16,8 +16,7 @@ libhybris for x86_64. The audience is Chromebooks and Android-on-PC.
 - **libhybris flag per ABI (bug, would bite first).**
   `GRAPHICS_LIBHYBRIS_ENABLED` comes from `tawcGraphics` alone, and
   `GraphicsBackend` defaults to `LIBHYBRIS`. An x86_64 APK built with
-  the release set `libhybris,cpu` would claim libhybris with no blob
-  shipped. Gate the flag on arm64 being in `tawcAbis`, and make the
+  the release graphics set would claim libhybris with no blob shipped. Gate the flag on arm64 being in `tawcAbis`, and make the
   default fall back to the first backend the APK ships.
 - **Release mechanics.** Two rig builds, signatures and GitHub assets
   per release. `Binaries:` pattern keyed on versionCode (e.g.

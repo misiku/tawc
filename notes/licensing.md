@@ -49,6 +49,11 @@ drives the system `su`/`chroot` binaries). A release `lib/arm64-v8a/`
 still has only `libtawcroot.so`, `libproot.so` and
 `libproot-loader.so`.
 
+Release APKs also ship the Mesa-Zink tarball (and debug builds ship the
+gfxstream-vk assets). Both are built from `deps/mesa`; Mesa is mostly
+MIT with SGI-B-2.0 for some GLX pieces. `gen-third-party-licenses.sh`
+lists the Mesa SPDX texts under the Mesa component.
+
 libhybris ships a mixed license set (Apache-2.0, BSD variants, ISC, MIT,
 LGPLv2.1, GPL3). LGPLv2.1 §3 permits use under GPLv2-or-later, so it
 composes with GPLv3 here.

@@ -37,5 +37,14 @@ for marker in "proot (Termux fork)" "talloc (statically linked into proot)"; do
     fi
 done
 
+# The default release build ships the Mesa-Zink asset; whenever it is
+# present, the license screen must attribute Mesa.
+if grep -q '^assets/mesa-zink/.*/mesa-zink\.tar$' <<<"$LIST"; then
+    if ! unzip -p "$APK" assets/licenses.json | grep -qF 'Mesa (gallium/Zink and gfxstream-vk assets)'; then
+        echo "ERROR: Mesa-Zink asset shipped without its license entry" >&2
+        fail=1
+    fi
+fi
+
 [ "$fail" = 0 ] && echo "release APK contents OK: $(echo "$abis" | tr '\n' ' ')"
 exit "$fail"

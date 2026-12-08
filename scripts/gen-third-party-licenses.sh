@@ -94,6 +94,7 @@ NATIVE = {
     "termux-app (terminal-emulator, terminal-view, termux-shared extra-keys)": "deps/termux-app",
     "proot (Termux fork)": "deps/proot",
     "talloc (statically linked into proot)": "deps/proot-deps/talloc-2.4.4",
+    "Mesa (gallium/Zink and gfxstream-vk assets)": "deps/mesa",
 }
 for d in sorted((ROOT / "deps/xwayland-src").iterdir()):
     if d.is_dir():
@@ -154,6 +155,15 @@ def license_files(dirpath):
         return out
     for pat in LICENSE_GLOBS:
         for f in sorted(d.glob(pat)):
+            if not f.is_file() or f.name in SKIP_LICENSE_FILES:
+                continue
+            t = read_text(f)
+            if t:
+                out.append(t)
+    # Mesa keeps SPDX texts under licenses/ rather than the checkout root.
+    licenses = d / "licenses"
+    if licenses.is_dir():
+        for f in sorted(licenses.iterdir()):
             if not f.is_file() or f.name in SKIP_LICENSE_FILES:
                 continue
             t = read_text(f)

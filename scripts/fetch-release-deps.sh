@@ -1,7 +1,7 @@
 #!/bin/bash
 # Fetch every pinned third-party source the release configuration builds
 # (scripts/build-release-apk.sh defaults: tawcMethods=tawcroot,proot,chroot,
-# tawcGraphics=libhybris,cpu), without building anything.
+# tawcGraphics=libhybris,libhybris-zink,cpu), without building anything.
 #
 #   scripts/fetch-release-deps.sh [--offline]
 #
@@ -13,8 +13,9 @@
 # refuses to clone or download anything: a dep missing from the list
 # below fails the build instead of slipping past the scan.
 #
-# The list is by consumer. Debug-only deps (debootstrap, cleat, mesa,
-# gfxstream) are not part of a release build.
+# The list is by consumer. Debug-only deps (debootstrap, cleat,
+# gfxstream) are not part of a release build; mesa is needed for the
+# release-shipped libhybris-zink asset.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -33,6 +34,7 @@ scripts/ensure-deps.sh \
     termux-app        `# settings.gradle.kts: terminal widget` \
     libhybris android-headers `# scripts/build-libhybris.sh` \
     libxkbcommon      `# scripts/build-libxkbcommon.sh` \
+    mesa              `# scripts/build-mesa-gfxstream.sh (libhybris-zink asset)` \
     smithay rutabaga_gfx `# compositor/Cargo.toml path deps (app/build.gradle.kts)` \
     openssh-portable  `# remote/sftp-server/build.sh` \
     proot             `# scripts/build-proot.sh (jniLibs/libproot-*.so)`
