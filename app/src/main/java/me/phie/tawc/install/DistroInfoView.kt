@@ -12,6 +12,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -58,8 +59,20 @@ class DistroInfoView(private val activity: AppCompatActivity) {
     private lateinit var sizeValue: TextView
     private var sizeScope: CoroutineScope? = null
 
-    /** The content column; fills its parent (Delete sits at the bottom). */
-    val view = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    /** The rows/actions column, built by [renderContent]. */
+    private val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+    /**
+     * Scrollable wrapper around [column]: the list is taller than the
+     * screen once binds, failure text, and the action buttons are all
+     * present. `fillViewport` keeps the flexible spacer meaningful — on
+     * a screen with room to spare the Delete button still sits at the
+     * bottom rather than floating mid-screen.
+     */
+    val view = ScrollView(activity).apply {
+        isFillViewport = true
+        addView(column, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
 
     /** Re-render for [installation] and start the size probe. */
     fun render(installation: Installation) {
@@ -77,7 +90,7 @@ class DistroInfoView(private val activity: AppCompatActivity) {
         val resolvedDistro: Distro? = DistroRegistry.forInstallation(installation)
 
         val pad = (16 * activity.resources.displayMetrics.density).toInt()
-        val content = view
+        val content = column
         content.removeAllViews()
 
         content.addView(
