@@ -212,7 +212,7 @@ Uses `ListeningSocket::bind_absolute()`.
 
 ## Smithay Integration
 
-Using Smithay 0.7 from a custom fork (`wmww/smithay`, branch `tawc-patches`),
+Using Smithay 0.7 from a custom fork (`misiku/smithay`, branch `tawc-patches`),
 pinned in `deps/deps.list` and consumed via `[patch.crates-io] smithay = { path =
 "../deps/smithay" }` in `compositor/Cargo.toml`. Gradle's `setupSmithay` task
 clones the checkout ahead of `buildRustLibrary*`; standalone `cd compositor &&
