@@ -29,7 +29,10 @@ version statically, because its format demands it:
 
 `scripts/check-version-sync.sh` verifies it against
 `app/build.gradle.kts`. The F-Droid recipe lives in fdroiddata, whose
-`checkupdates` adds each new tag itself.
+`checkupdates` adds each new tag itself. Its build command must pass
+the same method set as `scripts/build-release-apk.sh`
+(`-PtawcMethods=tawcroot,proot,chroot`); update the fdroiddata MR
+whenever the release method defaults change.
 
 ## Prep steps (agent)
 
@@ -101,7 +104,7 @@ two transfers; each call prompts the user.
 
        scripts/fdroid/build.sh reproduce --apk <tawc-vN.apk> --commit vN
 
-3. Smoke-test that exact APK on the physical phone: fresh install + launch + distro install + run an app (e.g. lxterminal); for later releases also install *over* the previous release to catch signing/versionCode upgrade breakage. The release build differs from the dev loop (no debug methods, production graphics set), so dev-loop testing does not cover it.
+3. Smoke-test that exact APK on the physical phone: fresh install + launch + distro install + run an app (e.g. lxterminal); on a rooted device also install/run once with `chroot` and switch methods, since release now ships all three methods. For later releases also install *over* the previous release to catch signing/versionCode upgrade breakage. The release build differs from the dev loop (no debug broker, production graphics set, R8), so dev-loop testing does not cover it.
 4. Push `main` and the tag, then immediately
    `gh release create vN tawc-vN.apk --title "TAWC vN" --notes-file <notes>`.
    F-Droid's `checkupdates` picks up the tag on its own and pins its

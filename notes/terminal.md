@@ -138,8 +138,7 @@ doesn't respawn the command; a launch while the activity is alive
 lands in `onNewIntent` (`singleTask`) and opens a new tab. The tab is
 labelled with the entry name via `TerminalSession.mSessionName` until
 an OSC title arrives. proot/chroot entries keep the headless launch
-plus a logcat warn (debug-only methods). Verified on-device
-2026-07-04.
+plus a logcat warn. Verified on-device 2026-07-04.
 
 ## Session model
 

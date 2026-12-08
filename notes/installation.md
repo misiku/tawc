@@ -20,21 +20,21 @@ script.
 ## Install methods
 
 Three [InstallationMethod] implementations exist. **tawcroot is the
-default; tawcroot and proot are the supported methods in every release
-channel.** chroot is debug-only (it requires root).
+default; all three ship in every release channel.** chroot requires
+root (`su`) and is unavailable on rootless devices.
 
 | key       | builds it ships in     | notes |
 |-----------|------------------------|-------|
 | tawcroot  | debug + release (default) | Custom systrap-based syscall emulator (`tawcroot/`). Rootless. Default for new installs. No SysV IPC, so package builds need proot. |
 | proot     | debug + release | Termux fork of proot, ptrace-based fake chroot. Rootless. Equal compatibility option: SysV IPC, makepkg/AUR, apt/dpkg builds. Slower. See [notes/proot.md](proot.md). |
-| chroot    | debug only | Real `chroot(2)` via Magisk `su`. Fastest path with no syscall translation, but only works on rooted devices. See [notes/chroot.md](chroot.md). |
+| chroot    | debug + release | Real `chroot(2)` via Magisk `su`. Fastest path with no syscall translation, but only works on rooted devices. See [notes/chroot.md](chroot.md). |
 
 ### Build-time selection
 
 `app/build.gradle.kts` flips the `BuildConfig.METHOD_*_ENABLED` booleans
-per build type. Defaults: debug ships all three for dev-loop coverage,
-release ships tawcroot + proot. Override either side with
-`-PtawcMethods=tawcroot[,proot[,chroot]]`. tawcroot must always be enabled.
+per build type. Defaults: all builds ship all three methods. Override
+either side with `-PtawcMethods=tawcroot[,proot[,chroot]]`. tawcroot must
+always be enabled.
 
 The `EnabledMethods` helper exposes those booleans to the runtime:
 `InstallationMethod.forKey` returns null for any method the build
@@ -52,10 +52,10 @@ supported*).
 
 A READY tawcroot, proot or chroot slot can switch methods from Distro
 info → **Change method** (`MethodConverter`, service action
-`convert:<id>`). Debug builds offer a chooser when more than one target
-is enabled; release builds only ship tawcroot/proot, so the chooser
-collapses to the old single target. The rootfs and user data stay; only
-the recorded method and the app-owned file set change.
+`convert:<id>`). Builds that enable more than one target offer a
+chooser; a single-target build collapses to one action. The rootfs and
+user data stay; only the recorded method and the app-owned file set
+change.
 
 The order makes the flip crash-safe: quiesce (kill guests; chroot
 guests are scanned too), leaving chroot only: unmount leaked binds,

@@ -1,7 +1,7 @@
 # Audio output
 
 **Status: playback shipped (2026-12-06).** No capture yet. Works on
-tawcroot and proot; chroot is debug-only and shares the same bridge.
+tawcroot, proot and chroot; chroot uses the same bridge.
 
 ## Path
 

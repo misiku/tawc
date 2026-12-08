@@ -4,13 +4,14 @@ Real `chroot(2)` into the rootfs via Magisk's `su`. Fastest path
 (no syscall translation, no ptrace tracer), but needs root and
 runs everything inside the chroot as uid 0.
 
-**Status: dev-only (debug builds).** [tawcroot](tawcroot/README.md) is
-the default and proot is the equal compatibility option; both ship in
-release builds. chroot stays in debug builds because it needs root —
-it's the syscall-translation-free baseline for perf comparison and the
-fastest way to repro rootfs-side bugs against a stock Arch userland.
-`app/build.gradle.kts` flips `BuildConfig.METHOD_CHROOT_ENABLED` off
-for release.
+**Status: shipped in every channel.** [tawcroot](tawcroot/README.md) is
+the default and proot is the equal compatibility option; chroot ships
+too but only works on rooted devices (`su`). It is the
+syscall-translation-free baseline for perf comparison and the fastest
+way to repro rootfs-side bugs against a stock Arch userland.
+`app/build.gradle.kts` enables `BuildConfig.METHOD_CHROOT_ENABLED` for
+both build types; on a rootless device `ChrootMethod.isAvailable` is
+false and the form/service reject it.
 
 ## What it ships
 
@@ -87,8 +88,8 @@ with `r"/"`) so paths containing `.` don't over-match other mounts.
 ## Method conversion
 
 A READY chroot slot can switch to tawcroot/proot, and a READY
-tawcroot/proot slot can switch to chroot, in debug builds (release
-builds don't ship chroot). `MethodConverter`:
+tawcroot/proot slot can switch to chroot, in any build that ships
+chroot. `MethodConverter`:
 
 - **Enters** chroot without chowning: a real chroot runs uid 0 and can
   use the existing app-owned tree, which keeps `TawcInstaller`'s
@@ -186,65 +187,12 @@ and shell run as root, so the app cannot `kill(2)` them: closing a tab
 process group via `su` (`kill -SIG -- -<pid>`); tawcroot/proot use the
 default direct signal.
 
-## Parked dev-only issues
+## Known issues
 
-chroot is debug-build-only and not on the path to a fix. The
-following issues are documented here so they don't sit in `issues/`
-clogging the real backlog. Re-promote to `issues/` only if chroot
-stops being dev-only. proot's known limitations are at the bottom of
-[notes/proot.md](proot.md).
+- [every process inside the rootfs runs as uid 0](../issues/chroot-every-process-runs-as-uid-0.md)
+- [mount setup runs on every entry (no fast path)](../issues/chroot-mount-setup-no-fast-path.md)
+- [broker relays only the guest's first stdout line](../issues/chroot-method-stdout-truncated-after-first-line.md)
+- [root tar extraction has no in-app traversal defense](../issues/chroot-tar-extract-no-traversal-defense.md)
+- [ando fails after connect (peercred rejects uid 0)](../issues/chroot-ando-peercred-rejects-root.md)
 
-### Every process inside the chroot runs as uid 0
-
-`ChrootMethod.startInside` does `chroot $rootfs … /bin/bash -l`
-(ChrootMethod.kt:67,69) without dropping privileges, so bash, weston,
-Firefox, GTK demos, anything launched via `rootfs-run` or any future
-in-app Wayland client launcher runs as root. Inertia, not a kernel
-requirement — sshd / systemd-nspawn / podman all do "privileged
-setup, then `setuid()` to a regular user before exec'ing the
-workload."
-
-What's wrong with everything-as-root: lots of desktop software
-dislikes it (GNOME warnings, Firefox refuses to start as root,
-browser sandboxing reacts oddly, Electron flakiness); `/home/...`
-files end up root-owned (Firefox profile, dotfiles) and the ownership
-is wrong when inspected via host `rootfs-run` or any future file
-sharing; less robust against buggy Wayland clients trashing
-`/etc`/`/usr`; mismatches the proot shape (proot lies via `-0` so
-processes "appear to be" uid 0 but on-disk owner is the app uid).
-
-The right model is two execution modes picked by the caller:
-**as-root** for one-time setup and `pacman` (which refuses non-root
-anyway), **as-user** for user-launched apps. A single regular user
-inside the rootfs (`useradd -m user`, uid 1000) suffices — the
-wayland socket is mode 0777, no remapping needed. Concrete changes:
-a new `Distro.createUser` step (`useradd -m -s /bin/bash user`,
-optional `/etc/sudoers.d/wheel`); `InstallationMethod.runInside`
-grows an `asUser: Boolean` (chroot side appends
-`setpriv --reuid=1000 --regid=1000 --clear-groups --` to the chroot
-exec); proot mirrors with `setpriv` (or accepts that proot already
-lies enough that uid doesn't matter — TBD); Wayland client launches
-pass `asUser=true`; `ArchPacmanCommon.installBasePackages` keeps
-`asUser=false`; `scripts/rootfs-run.sh` defaults to as-user with a
-`--root` opt-in. Existing installs keep working if `asUser` defaults
-to false on legacy installs without a `user` account; new installs
-get the user at install time. Optional one-shot upgrade at launcher
-startup (`useradd` if `/home/user` is missing). Out of scope:
-multi-user chroots, UID mapping, in-chroot sudo.
-
-### Mount setup runs on every chroot entry — no fast path
-
-(The referenced `ChrootRunner.run` is now `ChrootMethod.startInside`,
-but the behaviour is unchanged.) Each entry is a fresh `su` shell
-with a private mount namespace, so `ChrootMounter.mountScript` runs
-every time and pays a ~400ms cost. Earlier iterations had a fast
-path (`if /sys is mounted`) that skipped setup on repeated
-invocations because mounts persisted in the global namespace; the
-new design is deliberate to avoid the zygote-fork crash from live
-binds under `/data/data/<pkg>` during package fork (see *Mount
-lifecycle* above). Not a correctness regression but a real perf hit
-for many-short-commands workflows like integration tests doing one
-chroot entry per assertion. Mitigations: batch commands into one
-`RUN` (already supported), or a long-lived helper shell inside the
-chroot fed commands over a pipe so mount setup happens once per
-session. Defer until benchmarks show it matters.
+proot's known limitations are at the bottom of [notes/proot.md](proot.md).

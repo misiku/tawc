@@ -11,10 +11,11 @@ canonicalize-and-contain, hardlink both-endpoint checks, pre-delete
 before file writes.
 
 Not currently exploitable: every shipping bootstrap is
-integrity-verified before extraction and chroot is a debug-only
-method. But if chroot is ever promoted, or ever combined with a
-`BootstrapVerification.None` distro, this becomes "hostile tarball as
-uid 0".
+integrity-verified before extraction, and there is deliberately no
+"skip verification" variant. But chroot now ships in release, so a
+compromised signing/digest origin (or a future distro that adds an
+unverified path) becomes "hostile tarball as uid 0". This is
+defense-in-depth against that, not a live bypass.
 
 Fix ideas: route chroot extraction through `ProotArchiveExtractor`
 (then chown/chmod via su afterwards), or add a containment pre-scan of

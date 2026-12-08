@@ -7,10 +7,10 @@ import me.phie.tawc.BuildConfig
  * `METHOD_*_ENABLED` BuildConfig fields set per-buildType in
  * `app/build.gradle.kts` (override with `-PtawcMethods=…`).
  *
- * Defaults: debug ships all three (tawcroot/proot/chroot for dev-loop
- * coverage), release ships tawcroot + proot. tawcroot is the default
- * for new installs; proot is the equal compatibility option. chroot
- * remains debug-only because it needs root.
+ * Defaults: every build ships all three (tawcroot/proot/chroot).
+ * tawcroot is the default for new installs; proot is the equal
+ * compatibility option; chroot is the root-only option (it needs
+ * Magisk/Phh-style `su` and is unavailable on rootless devices).
  *
  * The Kotlin classes for every method are always compiled (we can't
  * conditionally exclude classes from the source set without a flavor),

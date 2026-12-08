@@ -212,7 +212,7 @@ one.
   `gst-ptp-helper`) and `setcap` scriptlets fail. Do **not** make
   `setxattr` lie: the bit isn't on disk and no exec-time capability
   layer could back the lie. Workloads that need file caps use the
-  debug-only `chroot` method.
+  root-only `chroot` method.
 - **x86_64 legacy syscalls without a handler are `-ENOSYS`.** Bionic
   never issues them, so Android's filter RET_TRAPs them, but x86_64
   glibc/musl do. The trap set was audited against the real emulator

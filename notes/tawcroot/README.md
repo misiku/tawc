@@ -8,8 +8,8 @@ same compat envelope at meaningfully lower syscall overhead, fewer
 compat hacks, and a codebase shaped for our needs rather than
 inherited from proot's ptrace heritage.
 
-**Status: default install method, release-supported.** Release builds
-ship tawcroot and proot; chroot is debug-only. See
+**Status: default install method, release-supported.** Every channel
+ships tawcroot, proot and chroot (chroot needs root). See
 `notes/installation.md` "Install methods" for the build-time gating.
 
 `deps/proot/` (the Termux fork we vendor for the proot method) is a

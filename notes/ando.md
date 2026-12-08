@@ -393,9 +393,10 @@ to per-distro sockets with more protocol); and a global toggle in
   per-distro toggle (the old shared socket was equally gated). The
   chroot bind plumbing is kept for shape-consistency with the other
   methods, but an enabled chroot distro's `ando` fails after connect.
-  Accepted: chroot is a barely-supported debug-only dev loop. Don't
-  "fix" this by admitting uid 0 at the gate without thought — root can
-  reach every method's listener, not just chroot's.
+  Now that chroot ships in release this is tracked as
+  [chroot-ando-peercred-rejects-root.md](../issues/chroot-ando-peercred-rejects-root.md).
+  Don't "fix" it by admitting uid 0 at the gate without thought — root
+  can reach every method's listener, not just chroot's.
 
 ## See also
 

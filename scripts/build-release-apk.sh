@@ -119,7 +119,7 @@ ALIGNED="$ROOT_DIR/app/build/outputs/apk/release/app-release-aligned.apk"
 if [ "$DO_BUILD" -eq 1 ]; then
     echo "=== Building release APK (graphics=$GRAPHICS) ==="
     ( cd "$ROOT_DIR" && ./gradlew "-PtawcGraphics=$GRAPHICS" \
-        "-PtawcMethods=tawcroot,proot" assembleRelease --quiet )
+        "-PtawcMethods=tawcroot,proot,chroot" assembleRelease --quiet )
 fi
 
 [ -f "$UNSIGNED" ] || { echo "ERROR: $UNSIGNED not found (drop --no-build to build it)" >&2; exit 1; }

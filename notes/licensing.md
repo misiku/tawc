@@ -44,9 +44,10 @@ linked talloc.
   `deps/deps.list`) and the build scripts needed to relink are
   published with each tag. The in-app licenses screen lists both.
 
-chroot remains debug-only (it requires Magisk `su`), so a release
-`lib/arm64-v8a/` has `libtawcroot.so`, `libproot.so` and
-`libproot-loader.so`, but no chroot helper.
+chroot ships in release too, but needs no bundled native helper (it
+drives the system `su`/`chroot` binaries). A release `lib/arm64-v8a/`
+still has only `libtawcroot.so`, `libproot.so` and
+`libproot-loader.so`.
 
 libhybris ships a mixed license set (Apache-2.0, BSD variants, ISC, MIT,
 LGPLv2.1, GPL3). LGPLv2.1 §3 permits use under GPLv2-or-later, so it

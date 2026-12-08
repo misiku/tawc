@@ -35,9 +35,9 @@ import me.phie.tawc.install.distro.DistroRegistry
  * on the home screen ([MainActivity.commandIntent]) with the entry's
  * Exec as its command instead of a headless spawn — a CLI program run
  * to /dev/null would be invisible. The terminal is tawcroot-only, so
- * proot/chroot keep the headless launch with a logcat warn; those
- * methods are debug-only. The terminal built-ins (TAWC Term, Update
- * packages) open a tab the same way.
+ * proot/chroot keep the headless launch with a logcat warn. The
+ * terminal built-ins (TAWC Term, Update packages) open a tab the same
+ * way.
  *
  * GUI entries open their window's task at once: a [CompositorActivity]
  * splash whose host is reserved for the program's first window

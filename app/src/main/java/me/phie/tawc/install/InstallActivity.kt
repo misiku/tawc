@@ -222,11 +222,11 @@ class InstallActivity : AppCompatActivity() {
         s.addView(buildInstallDirField(available, savedLabelText), verticalLp(MATCH_PARENT, WRAP_CONTENT, bottomMargin = pad))
 
         // Method picker + info link only render when this APK ships
-        // more than one install method. The single-method case (default
-        // for release: tawcroot only) hides both — there's nothing for
-        // the user to choose, and the "What's the difference?" page
-        // would compare a single option against nothing. Saved
-        // instance state overrides the default for rotation.
+        // more than one install method. A single-method build hides
+        // both — there's nothing for the user to choose, and the
+        // "What's the difference?" page would compare a single option
+        // against nothing. Saved instance state overrides the default
+        // for rotation.
         if (!EnabledMethods.onlyOne) {
             s.addView(buildMethodPicker(), verticalLp(MATCH_PARENT, WRAP_CONTENT, bottomMargin = pad / 2))
         } else {

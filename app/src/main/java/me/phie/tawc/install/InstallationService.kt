@@ -402,10 +402,9 @@ class InstallationService : Service() {
             bootstrapFlavor = distro.supportedFlavor
         }
         // The packages flavor runs its resolve/extract stages as a
-        // guest of the tawcroot method machinery; the debug-only
-        // proot/chroot methods haven't been taught that trick, so
-        // reject the combination up front instead of failing minutes
-        // into the install.
+        // guest of the tawcroot method machinery; proot/chroot
+        // haven't been taught that trick, so reject the combination
+        // up front instead of failing minutes into the install.
         if (bootstrapFlavor == BootstrapFlavor.PACKAGES && method.key != TawcrootMethod.KEY) {
             rejectInstall(
                 id,

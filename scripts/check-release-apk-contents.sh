@@ -15,7 +15,8 @@ LIST="$(unzip -Z1 "$APK")"
 has() { grep -qxF "$1" <<<"$LIST"; }
 
 # Every ABI that ships tawcroot must also ship proot (release defaults
-# are tawcroot,proot; --graphics may still vary).
+# are tawcroot,proot,chroot; chroot needs no bundled native lib, so it
+# adds nothing to check here). --graphics may still vary.
 abis="$(sed -n 's#^lib/\([^/]*\)/libtawcroot\.so$#\1#p' <<<"$LIST" | sort -u)"
 [ -n "$abis" ] || { echo "ERROR: no libtawcroot.so in $APK" >&2; exit 1; }
 

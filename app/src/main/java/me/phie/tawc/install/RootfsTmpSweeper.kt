@@ -36,8 +36,8 @@ import java.nio.file.attribute.BasicFileAttributes
  *
  * Best-effort: per-entry failures are counted, summarised in one log
  * line, and never abort startup. Known case: chroot guests run as
- * real root and can leave files the app uid can't delete —
- * acceptable for a debug-only method.
+ * real root and can leave files the app uid can't delete — those stay
+ * until a root-side cleanup or the next chroot session.
  */
 object RootfsTmpSweeper {
     private const val TAG = "tawc-install"

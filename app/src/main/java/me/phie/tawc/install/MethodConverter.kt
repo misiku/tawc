@@ -17,7 +17,7 @@ import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * One-time conversion of a READY installation between tawcroot, proot
- * and chroot (chroot only in debug builds). The same rootfs is kept;
+ * and chroot (chroot needs root and is gated on `su`). The same rootfs is kept;
  * only the method recorded in `metadata.json` (and the app-owned files
  * each method needs) changes.
  *
@@ -52,8 +52,8 @@ internal object MethodConverter {
     /** Runtime/pseudo trees excluded from link-store materialisation. */
     private val RUNTIME_DIRS = setOf("run", "tmp", "var/tmp", "proc", "sys", "dev")
 
-    /** Methods conversion understands. chroot is debug-only, but a
-     *  debug build can still convert to/from it. */
+    /** Methods conversion understands. chroot is gated on `su` at plan
+     *  time and on `<method>Enabled` at build time. */
     val METHODS = setOf(TawcrootMethod.KEY, ProotMethod.KEY, ChrootMethod.KEY)
 
     data class Plan(val id: String, val source: String, val target: String)

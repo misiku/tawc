@@ -3,19 +3,18 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// Per-build enabled install methods. Defaults: debug ships all three
-// (tawcroot/proot/chroot for dev-loop coverage); release ships
-// tawcroot + proot. tawcroot is the default for new installs; proot is
-// the equal compatibility option (SysV IPC, makepkg/AUR, apt/dpkg
-// builds) and ships in every channel. chroot stays debug-only because
-// it needs root. Override either side with
+// Per-build enabled install methods. Every channel ships all three
+// (tawcroot/proot/chroot). tawcroot is the default for new installs;
+// proot is the equal compatibility option (SysV IPC, makepkg/AUR,
+// apt/dpkg builds); chroot is the root-only, syscall-translation-free
+// option. Override either side with
 // `-PtawcMethods=tawcroot[,proot[,chroot]]`. tawcroot must always be
 // enabled — it's the default for new installs and the fallback for
 // uninstalls of legacy slots that recorded a now-disabled method.
 val explicitTawcMethods: Set<String>? = (project.findProperty("tawcMethods") as String?)
     ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
 val debugMethods: Set<String> = explicitTawcMethods ?: setOf("tawcroot", "proot", "chroot")
-val releaseMethods: Set<String> = explicitTawcMethods ?: setOf("tawcroot", "proot")
+val releaseMethods: Set<String> = explicitTawcMethods ?: setOf("tawcroot", "proot", "chroot")
 val knownMethods = setOf("tawcroot", "proot", "chroot")
 run {
     val unknown = (debugMethods + releaseMethods) - knownMethods

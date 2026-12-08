@@ -1,6 +1,6 @@
 #!/bin/bash
 # Fetch every pinned third-party source the release configuration builds
-# (scripts/build-release-apk.sh defaults: tawcMethods=tawcroot,proot,
+# (scripts/build-release-apk.sh defaults: tawcMethods=tawcroot,proot,chroot,
 # tawcGraphics=libhybris,cpu), without building anything.
 #
 #   scripts/fetch-release-deps.sh [--offline]

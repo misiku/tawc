@@ -119,8 +119,8 @@
     <string name="install_method_info_tawcroot_body">Custom systrap-based syscall emulator written for TAWC. Like proot it needs no root, but uses a more efficient ptrace alternative and is built specifically to handle the Wayland / GPU paths the compositor needs. Default for new installs. It has no SysV IPC, so use proot for makepkg, AUR helpers and other builds that need shared memory or message queues.</string>
     <string name="install_method_info_proot_title">proot (rootless)</string>
     <string name="install_method_info_proot_body">Userspace chroot via the Termux fork of proot. Rootless and broadly compatible &#8212; pacman, makepkg/AUR, apt/dpkg builds and most desktop apps work. Supports SysV IPC. Slower than tawcroot because every syscall is intercepted via ptrace.</string>
-    <string name="install_method_info_chroot_title">chroot (requires root, dev only)</string>
-    <string name="install_method_info_chroot_body">Real Linux chroot via su. Fastest path with no syscall translation overhead, but only works on rooted devices (Magisk / Phh-style su). The chroot mounts /apex, /vendor and /system from Android so libhybris GPU drivers can resolve their dependencies. Available in debug builds; not shipped to release users.</string>
+    <string name="install_method_info_chroot_title">chroot (requires root)</string>
+    <string name="install_method_info_chroot_body">Real Linux chroot via su. Fastest path with no syscall translation overhead, but only works on rooted devices (Magisk / Phh-style su). The chroot mounts /apex, /vendor and /system from Android so libhybris GPU drivers can resolve their dependencies. Root processes inside the chroot run as uid 0, and switching back to proot/tawcroot needs root to fix file ownership.</string>
 
     <string name="distro_info_row_label">Label:</string>
     <string name="distro_info_row_distro">Distro:</string>
@@ -314,7 +314,7 @@
     <string name="convert_dialog_title">Switch %1$s to %2$s?</string>
     <string name="convert_dialog_message_to_proot">proot supports SysV IPC, so package builds such as makepkg, AUR helpers and dpkg-buildpackage work. It is slower than tawcroot because every syscall is intercepted via ptrace. External file access (binds) is not supported. Programs running in this distro will be closed.</string>
     <string name="convert_dialog_message_to_tawcroot">tawcroot is faster, but it has no SysV IPC, so makepkg and AUR helpers will not work. External file access set up for tawcroot is restored. Programs running in this distro will be closed.</string>
-    <string name="convert_dialog_message_to_chroot">chroot runs the rootfs with a real chroot as root, without syscall translation. It only works on rooted devices and is a debug-only method. Files the app placed stay app-owned; files created inside the chroot by root processes are root-owned. Switching back to proot/tawcroot needs root to fix ownership. External file access (binds) is not supported. Programs running in this distro will be closed.</string>
+    <string name="convert_dialog_message_to_chroot">chroot runs the rootfs with a real chroot as root, without syscall translation. It only works on rooted devices. Files the app placed stay app-owned; files created inside the chroot by root processes are root-owned. Switching back to proot/tawcroot needs root to fix ownership. External file access (binds) is supported; chroot uses real mounts, so bind targets can\'t overlap built-in mounts or each other. Programs running in this distro will be closed.</string>
     <string name="convert_dialog_continue">Switch</string>
     <string name="convert_reject_state">Only READY installations can be converted (currently %1$s).</string>
     <string name="convert_reject_method">Cannot convert %1$s to %2$s.</string>

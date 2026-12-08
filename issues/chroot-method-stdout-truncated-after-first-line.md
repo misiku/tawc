@@ -23,8 +23,9 @@ by temporarily flipping a *tawcroot*-created install's `metadata.json`
 `method` to `chroot` — not by installing with `method=chroot` from
 scratch. Worth confirming with a real chroot install before digging.
 
-chroot is a debug-only method (`notes/chroot.md`), so this is low
-priority; noted while spot-checking the `/linkerconfig` copy change
-across all three methods, 2026-08-10. That check itself passed under
-chroot (no `/linkerconfig` in `/`, config copy present) — it just had
-to be read back from a file.
+Noted while spot-checking the `/linkerconfig` copy change across all
+three methods, 2026-08-10. That check itself passed under chroot (no
+`/linkerconfig` in `/`, config copy present) — it just had to be read
+back from a file. chroot now ships in release (`notes/chroot.md`), so
+confirm the repro with a real `method=chroot` install and fix the
+relay.
