@@ -32,7 +32,13 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT="$ROOT_DIR/app/src/main/assets/licenses.json"
 
-export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk}"
+if [ -z "${JAVA_HOME:-}" ]; then
+    # Arch: java-21-openjdk; Debian/Ubuntu: java-21-openjdk-amd64.
+    for d in /usr/lib/jvm/java-21-openjdk /usr/lib/jvm/java-21-openjdk-amd64; do
+        [ -d "$d" ] && { JAVA_HOME="$d"; break; }
+    done
+fi
+export JAVA_HOME
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 
 command -v cargo >/dev/null || { echo "ERROR: cargo not found" >&2; exit 1; }
@@ -81,7 +87,7 @@ import re
 ROOT = pathlib.Path(os.environ["ROOT_DIR"])
 OUT = pathlib.Path(os.environ["OUT"])
 
-SOURCE_URL = "https://github.com/wmww/tawc"
+SOURCE_URL = "https://github.com/misiku/tawc"
 
 # Native/vendored components whose code, headers, or data end up in the
 # APK. Value is the checkout dir; license files are globbed out of it.
