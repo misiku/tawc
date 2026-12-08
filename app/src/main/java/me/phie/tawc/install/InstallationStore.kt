@@ -30,7 +30,13 @@ class InstallationStore(context: Context) {
      * and on uninstall by [RootfsCleaner].
      */
     fun bootstrapWorkDir(id: String): File = File(installationDir(id), "bootstrap-work")
-    fun metadataFile(id: String): File = File(installationDir(id), "metadata.json")
+    fun metadataFile(id: String): File = File(installationDir(id), METADATA_FILE_NAME)
+
+    /** See [isEmptyOrphanSlot]. */
+    fun isEmptyOrphan(id: String): Boolean = isEmptyOrphanSlot(installationDir(id))
+
+    /** See [removeEmptyOrphanSlot]. */
+    fun removeEmptyOrphan(id: String): Boolean = removeEmptyOrphanSlot(installationDir(id))
 
     /**
      * Per-distro ando broker dir — sibling of `rootfs/`, so uninstall
@@ -300,3 +306,30 @@ class InstallationStore(context: Context) {
         }
     }
 }
+
+private const val METADATA_FILE_NAME = "metadata.json"
+
+/**
+ * True for a slot directory that holds no installation: no
+ * `metadata.json` and nothing else on disk. Older install code created
+ * `<distros>/<id>/` before resolving the bootstrap descriptor and
+ * before the chroot ownership fix, so an early failure — a denied root
+ * prompt, a network error resolving a dynamic bootstrap — left an empty
+ * directory behind. It is invisible in every UI surface ([InstallationStore.list]
+ * needs metadata) yet still made label validation answer "already
+ * installed", so the label stayed unusable until the directory was
+ * removed by hand.
+ */
+internal fun isEmptyOrphanSlot(dir: File): Boolean {
+    if (!dir.isDirectory) return false
+    if (File(dir, METADATA_FILE_NAME).exists()) return false
+    return dir.list()?.isEmpty() ?: false
+}
+
+/**
+ * Delete an [isEmptyOrphanSlot] directory, freeing its label. Returns
+ * false when [dir] is not an orphan or the delete failed (permissions);
+ * callers re-check the label before installing anyway.
+ */
+internal fun removeEmptyOrphanSlot(dir: File): Boolean =
+    isEmptyOrphanSlot(dir) && dir.delete()

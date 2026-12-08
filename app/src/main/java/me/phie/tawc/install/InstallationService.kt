@@ -307,6 +307,11 @@ class InstallationService : Service() {
         _log.resetReplayCache()
         lastLoggedStage = null
         val store = InstallationStore(applicationContext)
+        // Clear an empty slot left by an earlier install that failed
+        // before writing its first metadata record (see
+        // InstallationStore.isEmptyOrphan). Otherwise the label stays
+        // reserved with no visible installation to delete.
+        store.removeEmptyOrphan(id)
         when (val s = store.load(id)?.state) {
             null -> Unit  // (no dir) — proceed
             Installation.State.READY,
@@ -901,6 +906,10 @@ class InstallationService : Service() {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private fun startImport(id: String, label: String?, io: ArchiveIo?) {
         val store = InstallationStore(applicationContext)
+        // Same orphan cleanup as startInstall: an empty slot left by a
+        // failed install would otherwise fail the "slot is empty" gate
+        // below and keep the label unusable.
+        store.removeEmptyOrphan(id)
         val reason = when {
             io == null -> getString(R.string.import_reject_no_source)
             !Installation.isValidId(id) -> getString(R.string.install_reject_invalid_id)

@@ -119,19 +119,6 @@ class Installer(
         val rootfsDir = store.rootfsDir(id)
         val rootfsPath = rootfsDir.absolutePath
 
-        // Lay down the metadata first thing, in INSTALLING. The parent
-        // dir is created with app uid (chown-fixed below for chroot)
-        // so this writeText is a plain Java file write — no su needed.
-        store.installationDir(id).mkdirs()
-        // The chown only matters for the chroot path: a previous `su`
-        // invocation could have left `<distros>/<id>/` root-owned, and
-        // we then can't write `metadata.json` from app uid. Proot
-        // installs are app-uid-owned end-to-end, and on a non-rooted
-        // device `Su.run` would throw IOException on `ProcessBuilder
-        // .start("su")` and tank the install before stage 0.
-        if (method.requiresRoot) {
-            AppOwnership.chownAppDirNonRecursive(store.installationDir(id))
-        }
         // Stamp the app version that performed this install. The rootfs
         // is treated as immutable across app updates (see
         // notes/installation.md "Upgrade policy"), so this is the
@@ -140,11 +127,11 @@ class Installer(
         val appVersionCode = try {
             context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
         } catch (_: android.content.pm.PackageManager.NameNotFoundException) { 0L }
-        // Resolve the bootstrap descriptor before writing metadata so
+        // Resolve the bootstrap descriptor before touching the slot so
         // the persisted `sourceUrl` reflects the actual URL the install
         // ran against (matters for distros with dynamic resolution like
         // ManjaroArm, where the latest GitHub release tag changes
-        // weekly). Failure here aborts before disk state is laid down.
+        // weekly), and so a failure here doesn't create a directory.
         val flavor = bootstrapFlavor ?: distro.supportedFlavor
         val bootstrap = distro.resolveBootstrap(log, mirrorProxy, flavor)
         val sourceUrl = when (bootstrap) {
@@ -152,22 +139,47 @@ class Installer(
             is PackageBootstrap -> bootstrap.archiveRoot
         }
 
-        store.save(
-            Installation(
-                id = id,
-                distro = distro.key,
-                arch = distro.androidAbi,
-                method = method.key,
-                installedAtMillis = System.currentTimeMillis(),
-                sourceUrl = sourceUrl,
-                state = Installation.State.INSTALLING,
-                installedAtAppVersionCode = appVersionCode,
-                label = label,
-                externalBinds = externalBinds,
-                andoEnabled = andoEnabled,
-                bootstrapFlavor = flavor.id,
+        // Lay down the metadata in INSTALLING. The parent dir is
+        // created with app uid (chown-fixed below for chroot) so this
+        // writeText is a plain Java file write — no su needed.
+        val slot = store.installationDir(id)
+        slot.mkdirs()
+        try {
+            // The chown only matters for the chroot path: a previous
+            // `su` invocation could have left `<distros>/<id>/`
+            // root-owned, and we then can't write `metadata.json` from
+            // app uid. Proot installs are app-uid-owned end-to-end, and
+            // on a non-rooted device `Su.run` would throw IOException
+            // on `ProcessBuilder.start("su")` and tank the install
+            // before stage 0.
+            if (method.requiresRoot) {
+                AppOwnership.chownAppDirNonRecursive(slot)
+            }
+            store.save(
+                Installation(
+                    id = id,
+                    distro = distro.key,
+                    arch = distro.androidAbi,
+                    method = method.key,
+                    installedAtMillis = System.currentTimeMillis(),
+                    sourceUrl = sourceUrl,
+                    state = Installation.State.INSTALLING,
+                    installedAtAppVersionCode = appVersionCode,
+                    label = label,
+                    externalBinds = externalBinds,
+                    andoEnabled = andoEnabled,
+                    bootstrapFlavor = flavor.id,
+                )
             )
-        )
+        } catch (t: Throwable) {
+            // The slot holds no installation record yet: a failure here
+            // (chroot root denied, metadata write failed) must not
+            // leave an empty directory that reserves the label while
+            // being invisible in the UI.
+            runCatching { File(slot, "metadata.json.tmp").delete() }
+            runCatching { slot.delete() }
+            throw t
+        }
         // Bring the ando broker listener up (or down) to match the
         // freshly-written metadata, so the install's own in-rootfs
         // steps can use ando when enabled. See notes/ando.md.

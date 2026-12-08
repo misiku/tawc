@@ -15,7 +15,12 @@ internal object LabelValidation {
     fun check(context: Context, store: InstallationStore, rawLabel: String): Result {
         val label = rawLabel.trim()
         val slug = if (label.isEmpty()) null else Installation.slugifyLabel(label)
-        val collides = slug != null && store.installationDir(slug).exists()
+        // An empty directory with no metadata is a leftover from an
+        // install that failed before its first metadata write; it holds
+        // nothing and InstallationService drops it at the start of an
+        // install, so it must not reserve the label.
+        val collides = slug != null && store.installationDir(slug).exists() &&
+            !store.isEmptyOrphan(slug)
         return when {
             label.isEmpty() -> Result(null, context.getString(R.string.install_label_empty))
             slug == null -> Result(null, context.getString(R.string.install_label_invalid))

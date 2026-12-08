@@ -341,8 +341,13 @@ distro's supported flavor today). Stages 2-4 are flavor-specific; see
 *Bootstrap flavors* below for the `packages` alternative, which
 replaces them and rejoins at stage 5.
 
-1. **(state write)** — `setState(INSTALLING)` runs first; from here on
-   the entry exists on disk and any failure parks it in `FAILED`.
+1. **(state write)** — the bootstrap descriptor is resolved and the
+   slot directory created only now; `setState(INSTALLING)` follows.
+   From here on the entry exists on disk and any failure parks it in
+   `FAILED`. A failure before this point must leave nothing behind: an
+   empty `<distros>/<id>/` is invisible in the UI (no metadata) but
+   would still reserve the label, so label validation ignores one and
+   the service deletes it when the install starts.
 2. **DOWNLOADING** — `BootstrapCache.download(arch, url, format, …)`
    handles the fetch, the cache filename, and the mtime touch. The TTL
    counts from "last used" rather than original download.
