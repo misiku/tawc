@@ -52,6 +52,36 @@ table with stale entries (and avoids the zygote-fork crash that
 follows when `/data/data/<pkg>/...` has live bind mounts during
 package fork).
 
+Spawn prep also runs two idempotent repairs before the mount script is
+built: `TawcInstaller.ensureCurrent` (the chroot analogue of
+tawcroot's per-spawn asset gate — stamp plus a three-file probe of
+`/usr/lib/hybris`; a full refresh only when a prior copy was partial)
+and the chroot ownership handoff, both under the slot's id lock so
+they cannot race `TawcApplication`'s startup refresh. `Installer` also
+runs the handoff once more after the package-manager stages, so READY
+means the rootfs top dir and `/root` are app-owned.
+
+The Android library view is assembled per spawn and must be complete
+before the guest runs:
+
+- `/apex` is an `rbind`, but nested APEX submounts can arrive as empty
+  directories (observed with `com.android.vndk.v34`, whose
+  `android.hardware.graphics.common-*-ndk.so` the Vulkan WSI needs).
+  The script re-binds `com.android.runtime`, `com.android.i18n` and
+  every `com.android.vndk.v*` when the guest's `lib64/` is empty, judged
+  by content rather than directory existence.
+- `/linkerconfig/ld.config.txt` is bound as a **single file** to
+  `/usr/lib/hybris-config/ld.config.txt`. The old directory bind was
+  dropped for its SELinux `dir getattr` denial; the file itself is
+  readable. This is primary for chroot; the app-uid per-spawn copy
+  remains a fallback for proot/tawcroot.
+- A preflight (only when a libhybris asset exists for the host ABI)
+  stats the config, the linker plugin, `libcutils`, the system_ext
+  graphics deps and the APEX runtime/vndk libs; a miss prints
+  `tawc-preflight: MISSING …` plus the mounts under the rootfs and
+  aborts the spawn. `TAWC_SPAWN_DIAG=1` prints the same checks
+  unconditionally.
+
 The install path **never** touches mounts. It can't possibly delete
 through one because it doesn't delete at all (the gate guarantees an
 empty slot). Mount cleanup belongs to the uninstall path

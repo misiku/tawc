@@ -200,6 +200,15 @@ class InstallationStore(context: Context) {
     }
 
     /**
+     * Run [block] while holding [id]'s in-process metadata lock.
+     * Reentrant, so [update] (and a spawn-time refresh that calls it)
+     * can nest. Used to keep a chroot spawn's TAWC-file self-heal from
+     * racing the startup install/refresh wipe of the same slot.
+     */
+    fun <T> withIdLock(id: String, block: () -> T): T =
+        synchronized(lockFor(id)) { block() }
+
+    /**
      * Total bytes used by [id]'s installation dir (rootfs + metadata).
      * Only the `chroot` method puts root-owned files on disk (the
      * rootfs's own uids); `proot` and `tawcroot` are app-uid-owned

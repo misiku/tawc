@@ -42,17 +42,19 @@ import java.io.IOException
  * `adb install -r` (so dev iteration triggers re-installs cleanly,
  * not just version-code bumps).
  *
- * Two trigger sites — see [installInto] kdoc:
+ * Trigger sites — see [installInto] kdoc:
  *   1. [Installer.install] at the end of CONFIGURING (fresh install).
  *   2. [me.phie.tawc.TawcApplication.onCreate] (APK upgrade detection
  *      via per-rootfs stamp comparison; idempotent no-op when the
  *      rootfs is already up to date).
- *
- * Not called from [InstallationMethod.startInside] — enumerating
- * entries walks whole asset trees and shouldn't run on every shell
- * invocation. ([TawcrootMethod.assetBinds] does call the far cheaper
- * `ensure*Extracted` helpers per spawn, since tawcroot needs its bind
- * sources to exist; that's a stamp read, not a tree walk.)
+ *   3. [ensureCurrent] from a chroot spawn's prep: the same stamp check
+ *      plus a cheap "critical files present" probe. A missing file
+ *      means an earlier refresh was interrupted or a concurrent
+ *      install wiped the set, so the spawn repairs it before mounting
+ *      instead of launching a guest that cannot resolve its GPU libs.
+ *      On a healthy slot this is three stats, not a tree walk.
+ *      ([TawcrootMethod.assetBinds] has the equivalent per-spawn
+ *      `ensure*Extracted` gate for its RO binds.)
  */
 internal object TawcInstaller {
     private const val TAG = "tawc-installer"
@@ -97,6 +99,13 @@ internal object TawcInstaller {
         store: InstallationStore,
         id: String,
         log: (String) -> Unit,
+    ) = store.withIdLock(id) { installIntoLocked(context, store, id, log) }
+
+    private fun installIntoLocked(
+        context: Context,
+        store: InstallationStore,
+        id: String,
+        log: (String) -> Unit,
     ) {
         if (DistroBusy.isBusy(id)) {
             // A conversion/export owns the slot; leave its stamp alone so
@@ -120,30 +129,10 @@ internal object TawcInstaller {
             log("tawc-installer: $id rootfs missing at $rootfs — skipping")
             return
         }
-        // chroot's extractor runs as root, so a fresh slot arrives with
-        // a root-owned tree. Hand it to the app uid before the first
-        // app-uid write: provider installs need writable parents, and
-        // the GUI launcher drops Chromium-family apps to the app uid,
-        // whose HOME (/root) must be writable to persist its profile.
-        // Converted slots and already-migrated trees are app-owned, so
-        // this is a cheap stat on every later start.
-        val guestHome = File(rootfs, "root")
-        if (installation.method == ChrootMethod.KEY &&
-            (!AppOwnership.isOwnedByApp(rootfs) ||
-                (guestHome.exists() && !AppOwnership.isOwnedByApp(guestHome)))
-        ) {
-            log("tawc-installer: $id rootfs is root-owned — handing it to the app uid")
-            // Never chown through a leaked bind mount (it would walk
-            // into /dev or /system). Fresh installs have none; this
-            // guards the one-time migration of old slots.
-            val unmount = ChrootMounter.unmount(rootfs.absolutePath)
-            if (!unmount.ok) {
-                throw IOException(
-                    "chroot unmount before ownership handoff failed: ${unmount.output}"
-                )
-            }
-            AppOwnership.chownTreeToApp(store.installationDir(id))
-        }
+        // chroot's extractor runs as root, so the tree can arrive (or be
+        // left by the package-manager stages) root-owned. Hand it to the
+        // app uid before any app-uid write; a no-op once migrated.
+        handoffOwnershipLocked(store, id, installation, log)
         val currentStamp = CompositorService.currentExtractStamp(context)
         if (installation.tawcStamp == currentStamp) {
             // Up to date — no work, no log spam (this fires on every
@@ -199,6 +188,91 @@ internal object TawcInstaller {
         }
         log("tawc-installer: $id refreshed (${newManifest.size} entries)")
     }
+
+    /**
+     * Spawn-time gate for chroot (mirrors [me.phie.tawc.install.TawcrootMethod.assetBinds]):
+     * the guest is about to use `/usr/lib/hybris` and friends, so make
+     * sure they are actually there and current. Three stats on a
+     * healthy slot; otherwise the same refresh [installInto] does.
+     * Serialised with the app-start refresh via the slot's id lock.
+     */
+    fun ensureCurrent(
+        context: Context,
+        store: InstallationStore,
+        id: String,
+        log: (String) -> Unit,
+    ) {
+        store.withIdLock(id) {
+            val installation = store.load(id) ?: return@withIdLock
+            if (installation.state != Installation.State.READY) return@withIdLock
+            handoffOwnershipLocked(store, id, installation, log)
+            val current = CompositorService.currentExtractStamp(context)
+            // No libhybris asset for this ABI: nothing to probe, and
+            // requiring the files would log a refresh attempt per spawn.
+            val filesOk = !File(context.filesDir, "libhybris").isDirectory ||
+                criticalFilesPresent(store.rootfsDir(id))
+            if (installation.tawcStamp == current && filesOk) return@withIdLock
+            log("tawc-installer: $id needs a spawn-time refresh")
+            installIntoLocked(context, store, id, log)
+        }
+    }
+
+    /**
+     * Hand a chroot slot's tree to the app uid if it is still
+     * root-owned. Called by the install pipeline (before provider
+     * writes, and again right before READY) and by [ensureCurrent], so
+     * a spawn never races the one-time recursive chown.
+     */
+    fun handoffOwnershipIfNeeded(
+        store: InstallationStore,
+        id: String,
+        log: (String) -> Unit,
+    ) {
+        store.withIdLock(id) {
+            val installation = store.load(id) ?: return@withIdLock
+            handoffOwnershipLocked(store, id, installation, log)
+        }
+    }
+
+    /** [handoffOwnershipIfNeeded] for callers already holding the id lock. */
+    private fun handoffOwnershipLocked(
+        store: InstallationStore,
+        id: String,
+        installation: Installation,
+        log: (String) -> Unit,
+    ) {
+        if (installation.method != ChrootMethod.KEY) return
+        val rootfs = store.rootfsDir(id)
+        if (!rootfs.isDirectory) return
+        val guestHome = File(rootfs, "root")
+        if (AppOwnership.isOwnedByApp(rootfs) &&
+            (!guestHome.exists() || AppOwnership.isOwnedByApp(guestHome))
+        ) {
+            return
+        }
+        log("tawc-installer: $id rootfs is root-owned — handing it to the app uid")
+        // Never chown through a leaked bind mount (it would walk into
+        // /dev or /system). Fresh installs have none; this guards the
+        // one-time migration of old slots.
+        val unmount = ChrootMounter.unmount(rootfs.absolutePath)
+        if (!unmount.ok) {
+            throw IOException(
+                "chroot unmount before ownership handoff failed: ${unmount.output}"
+            )
+        }
+        AppOwnership.chownTreeToApp(store.installationDir(id))
+    }
+
+    /**
+     * The app-shipped files a spawn must not start without. Only
+     * meaningful where a libhybris asset ships for the host ABI;
+     * [ensureCurrent] skips the probe when the host extract is absent
+     * (x86_64), where the recorded manifest is legitimately empty.
+     */
+    internal fun criticalFilesPresent(rootfs: File): Boolean =
+        File(rootfs, "usr/lib/hybris/libhybris/linker/q.so").isFile &&
+            File(rootfs, "usr/lib/hybris/libEGL.so.1.0.0").isFile &&
+            File(rootfs, "usr/share/glvnd/egl_vendor.d/00_libhybris.json").isFile
 
     /** Current provider manifest for [methodKey]. Shared by install,
      *  app-upgrade refresh and [MethodConverter]. */

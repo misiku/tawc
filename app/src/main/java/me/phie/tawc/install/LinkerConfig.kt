@@ -42,7 +42,7 @@ object LinkerConfig {
     private const val TAG = "tawc-install"
 
     /** Android's boot-generated linker config. */
-    private const val HOST_PATH = "/linkerconfig/ld.config.txt"
+    const val HOST_PATH = "/linkerconfig/ld.config.txt"
 
     /** Guest dir for the copy — see KDoc for why it isn't
      *  [LibhybrisInstallProvider.GUEST_LIB_DIR]. Must match
@@ -63,19 +63,25 @@ object LinkerConfig {
      * matches the source's size and mtime — the source is fixed for the
      * whole boot, so the steady-state cost is two stats.
      *
-     * Best effort: a failure costs the guest its namespace config (same
-     * as a pre-Android-11 host), never the spawn.
+     * Best effort for proot/tawcroot: a failure costs the guest its
+     * namespace config (same as a pre-Android-11 host), never the
+     * spawn. chroot binds the host file in its mount script instead;
+     * the returned flag lets callers/loggers tell whether the in-rootfs
+     * copy is usable.
+     *
+     * @return true when the guest path holds a complete copy (or there
+     *   is nothing to copy), false when the write/verify failed.
      */
-    fun install(rootfs: String) {
+    fun install(rootfs: String): Boolean {
         // Empty mountpoint from a build that still bound /linkerconfig.
         // delete() on a directory only succeeds when it is empty.
         File(rootfs, "linkerconfig").delete()
 
         val src = File(HOST_PATH)
-        if (!src.isFile) return
+        if (!src.isFile) return true
         val srcLen = src.length()
         val srcMtime = src.lastModified()
-        if (srcLen == 0L) return
+        if (srcLen == 0L) return true
 
         val destDir = File(rootfs, GUEST_DIR.removePrefix("/"))
         val dest = File(rootfs, GUEST_PATH.removePrefix("/"))
@@ -84,10 +90,10 @@ object LinkerConfig {
             // stat the mode, so a copy left 0600 by an older build (or
             // chmod'd by the guest) still heals.
             dest.setReadable(true, false)
-            return
+            return true
         }
 
-        try {
+        return try {
             destDir.mkdirs()
             val tmp = File.createTempFile("ld.config", ".tmp", destDir)
             try {
@@ -100,8 +106,15 @@ object LinkerConfig {
             } finally {
                 tmp.delete()
             }
+            if (dest.length() == srcLen) {
+                true
+            } else {
+                Log.w(TAG, "Short copy of $HOST_PATH to $dest (${dest.length()} != $srcLen)")
+                false
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Could not copy $HOST_PATH to $dest; guest hybris falls back to no config", e)
+            false
         }
     }
 }

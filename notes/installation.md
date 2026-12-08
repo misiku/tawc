@@ -946,6 +946,16 @@ destination already matches the source's size and mtime, so steady
 state costs two stats, and it is written via a temp file + rename so a
 concurrent spawn can never read a torn file.
 
+The copy is **best-effort** (a failure only logs). chroot additionally
+binds the host file itself, as a single file, in
+[ChrootMounter.mountScript]; the directory bind whose SELinux getattr
+denial motivated the copy is still gone. Its spawn preflight fails
+loudly if the config (or the libhybris plugin / Android libs) did not
+materialise, rather than letting the guest abort with
+`library "libcutils.so" not found`. `TawcInstaller.ensureCurrent` and
+the end-of-install ownership handoff keep the rootfs side current; see
+[chroot.md](chroot.md) "Mount lifecycle".
+
 **Unconditional** — no ABI or emulator gate, so the emulator exercises
 the same path phones do (see notes/emulator.md). On a pre-Android-11
 host there is no `/linkerconfig` to copy and hybris falls back to

@@ -48,6 +48,7 @@ object ChrootMounter {
         andoHostDir: String? = null,
         externalBinds: List<ExternalBind> = emptyList(),
         emulator: Boolean = isEmulator,
+        libhybrisDir: String? = null,
     ): String {
         val guestShare = TawcrootMethod.GUEST_TAWC_SHARE_DIR
 
@@ -111,12 +112,21 @@ object ChrootMounter {
                 # /apex is recursive bind: each APEX is its own loop mount.
                 is_mounted "${'$'}ROOTFS/apex" || mount -o rbind,rslave /apex "${'$'}ROOTFS/apex"
 
-                # Belt-and-braces: com.android.runtime sometimes doesn't
-                # propagate (private mounts). libhybris needs bionic libs.
-                if [ -d /apex/com.android.runtime/lib64 ] && \
-                   [ ! -d "${'$'}ROOTFS/apex/com.android.runtime/lib64" ]; then
-                    mount --rbind /apex/com.android.runtime "${'$'}ROOTFS/apex/com.android.runtime"
-                fi
+                # The recursive bind is a snapshot, and nested APEX
+                # submounts can come through as empty directories (seen
+                # on MT6989: com.android.vndk.v34 existed with an empty
+                # lib64/, so the graphics NDK lib the Vulkan WSI needs
+                # was missing). Judge by content and re-bind the apexes
+                # the linker config/namespaces need.
+                for a in /apex/com.android.runtime /apex/com.android.i18n /apex/com.android.vndk.v*; do
+                    [ -d "${'$'}a" ] || continue
+                    apex=${'$'}{a##*/}
+                    if [ ! -d "${'$'}ROOTFS/apex/${'$'}apex/lib64" ] || \
+                       [ -z "${'$'}(ls -A "${'$'}ROOTFS/apex/${'$'}apex/lib64" 2>/dev/null)" ]; then
+                        mkdir -p "${'$'}ROOTFS/apex/${'$'}apex"
+                        mount --rbind "${'$'}a" "${'$'}ROOTFS/apex/${'$'}apex"
+                    fi
+                done
 
                 # Some vendor libbinder.so is older than system's; overlay system's.
                 if [ -f /system/lib64/libbinder.so ] && \
@@ -237,7 +247,77 @@ object ChrootMounter {
                 sb.appendLine("TAWC_RO_BINDS")
             }
         }
+        // libhybris reads the host's boot-generated linker config
+        // through its vendored linker. Bind the file itself (not the
+        // /linkerconfig directory: its SELinux label denies dir
+        // getattr, which broke `ls -l /` in the guest) so it is visible
+        // even when the app-uid per-spawn copy lost a race with an
+        // ownership handoff.
+        sb.appendLine(
+            """
+            if [ -f /linkerconfig/ld.config.txt ]; then
+                mkdir -p "${'$'}ROOTFS/usr/lib/hybris-config"
+                TAWC_LD="${'$'}ROOTFS/usr/lib/hybris-config/ld.config.txt"
+                tawc_ld_created=0
+                if [ ! -f "${'$'}TAWC_LD" ]; then : > "${'$'}TAWC_LD"; tawc_ld_created=1; fi
+                if ! mount --bind /linkerconfig/ld.config.txt "${'$'}TAWC_LD" 2>/dev/null; then
+                    if [ "${'$'}tawc_ld_created" = 1 ]; then rm -f "${'$'}TAWC_LD"; fi
+                fi
+            fi
+            """.trimIndent()
+        )
+        if (!emulator && libhybrisDir != null) appendPreflight(sb, libhybrisDir)
         return sb.toString()
+    }
+
+    /**
+     * Last-chance assertion that the guest can resolve the Android libs
+     * libhybris needs. Every probe is gated in-shell on the host path
+     * existing, so an emulator/older host without them cannot
+     * false-positive. A failure names the exact guest path (and dumps
+     * the namespace's mounts) instead of letting the guest abort later
+     * with "library libcutils.so not found".
+     */
+    private fun appendPreflight(sb: StringBuilder, libhybrisDir: String) {
+        val checks = mutableListOf(
+            LinkerConfig.GUEST_PATH to LinkerConfig.HOST_PATH,
+            "/usr/lib/hybris/libhybris/linker/q.so" to
+                "${libhybrisDir.trimEnd('/')}/libhybris/linker/q.so",
+            "/usr/lib/hybris/libEGL.so.1.0.0" to
+                "${libhybrisDir.trimEnd('/')}/libEGL.so.1.0.0",
+            "/system/lib64/libcutils.so" to "/system/lib64/libcutils.so",
+            "/system_ext/lib64/libgralloc_extra_sys.so" to
+                "/system_ext/lib64/libgralloc_extra_sys.so",
+            "/apex/com.android.runtime/lib64/libc++.so" to
+                "/apex/com.android.runtime/lib64/libc++.so",
+        )
+        sb.appendLine("tawc_preflight_fail=0")
+        for ((guest, host) in checks) {
+            sb.appendLine(
+                "if [ -e ${Sh.quote(host)} ]; then " +
+                    "if [ ! -e \"${'$'}ROOTFS\"${Sh.quote(guest)} ]; then " +
+                    "echo \"tawc-preflight: MISSING $guest (host $host present)\" >&2; " +
+                    "tawc_preflight_fail=1; " +
+                    "elif [ \"${'$'}{TAWC_SPAWN_DIAG:-0}\" = 1 ]; then " +
+                    "echo \"tawc-preflight: OK $guest\" >&2; fi; fi"
+            )
+        }
+        sb.appendLine(
+            """
+            for a in /apex/com.android.vndk.v*; do
+                [ -d "${'$'}a/lib64" ] || continue
+                if ! ls "${'$'}ROOTFS/apex/${'$'}{a##*/}/lib64/"android.hardware.graphics.*-ndk.so >/dev/null 2>&1; then
+                    echo "tawc-preflight: MISSING /apex/${'$'}{a##*/}/lib64/android.hardware.graphics.*-ndk.so (host ${'$'}a present)" >&2
+                    tawc_preflight_fail=1
+                fi
+            done
+            if [ "${'$'}tawc_preflight_fail" = 1 ]; then
+                echo "tawc-preflight: mounts under ${'$'}ROOTFS:" >&2
+                awk -v r="${'$'}ROOTFS" '${'$'}2 == r || index(${'$'}2, r"/") == 1 {print ${'$'}2}' /proc/mounts >&2
+                exit 1
+            fi
+            """.trimIndent()
+        )
     }
 
     /**

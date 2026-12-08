@@ -83,7 +83,7 @@ the per-spawn env.
 allowing glibc programs to load bionic-linked Android shared libraries. Used by Sailfish
 OS and Ubuntu Touch. **Actively maintained** -- Android 16 support merged March 2026.
 
-We use [our fork](https://github.com/wmww/libhybris) with stock Android TLS fixes.
+We use [our fork](https://github.com/misiku/libhybris) with stock Android TLS fixes.
 Local checkout: `./deps/libhybris`. Host-side cross-build (output ships
 in the APK as an asset; each rootfs sees it at `/usr/lib/hybris/` —
 an RO bind under tawcroot, a real-file copy from
@@ -106,7 +106,12 @@ App (glibc-linked)
 of the linker config (it poses as `/system/bin/app_process64`), and
 `--with-default-hybris-ld-library-path` in `scripts/build-libhybris.sh`
 is empty, so every lookup goes through the device's own linker config,
-as in a real app process. libhybris only names system libs (`libEGL`,
+as in a real app process. If that config is unavailable, the fork's
+no-config fallback (`kDefaultLdPaths`) searches `/system/lib64`,
+`/system_ext/lib64`, `/odm/lib64`, `/vendor/lib64` and the runtime/i18n
+APEXes — `/system_ext` was added for MT6989, whose
+`libEGL`/`libvulkan` depend on `libgralloc_extra_sys.so`/`libgpud_sys.so`
+there. System paths stay ahead of vendor; do not put vendor first. libhybris only names system libs (`libEGL`,
 `libGLESv2`, `libvulkan`, `libnativewindow`, `libcutils`); the vendor
 driver is loaded by Android's `libEGL`/`libvulkan` into sphal. Any path
 there becomes the default namespace's `LD_LIBRARY_PATH`, searched

@@ -250,6 +250,12 @@ class Installer(
             }
         }
 
+        // The package-manager stages run as root after the earlier
+        // handoff, so they can leave the rootfs (or /root) root-owned
+        // again. Re-run the handoff before READY: a spawn must never
+        // race the recursive chown on the next app start.
+        TawcInstaller.handoffOwnershipIfNeeded(store, id, log)
+
         // All stages succeeded — flip to READY. From this point the
         // gate refuses install and only allows uninstall.
         store.setState(id, Installation.State.READY)

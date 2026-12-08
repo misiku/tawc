@@ -2,6 +2,7 @@ package me.phie.tawc.install
 
 import android.content.Context
 import android.system.OsConstants
+import android.util.Log
 import me.phie.tawc.GraphicsBackend
 import me.phie.tawc.AppPaths
 import me.phie.tawc.Settings
@@ -20,6 +21,7 @@ import java.io.IOException
  * accidentally inheriting root assumptions).
  */
 class ChrootMethod(context: Context) : InstallationMethod, TerminalCapableMethod {
+    private val appContext = context.applicationContext
     private val appPaths = AppPaths.from(context)
     private val store = InstallationStore(context)
 
@@ -57,7 +59,7 @@ class ChrootMethod(context: Context) : InstallationMethod, TerminalCapableMethod
         // rewrites the tree) must not race a new guest. chroot guests are
         // root-owned, so DistroBusy is the only in-process check that
         // works here.
-        store.idForRootfs(rootfs)?.let { DistroBusy.check(it) }
+        val libhybrisDir = prepareSpawn(rootfs)
         LinkerConfig.install(rootfs)
         // Magisk's su inherits the calling process's mount namespace,
         // so we wrap with `unshare -m` so any leaked binds go away when
@@ -73,6 +75,7 @@ class ChrootMethod(context: Context) : InstallationMethod, TerminalCapableMethod
             appendLine(
                 ChrootMounter.mountScript(
                     rootfs, appPaths.shareDir.absolutePath, andoHostDir, externalBinds,
+                    libhybrisDir = libhybrisDir,
                 )
             )
             // Quote rootfs and (if present) the user command into the
@@ -115,7 +118,7 @@ class ChrootMethod(context: Context) : InstallationMethod, TerminalCapableMethod
         graphics: GraphicsBackend?,
         command: String?,
     ): TerminalCapableMethod.PtyExec {
-        store.idForRootfs(rootfs)?.let { DistroBusy.check(it) }
+        val libhybrisDir = prepareSpawn(rootfs)
         LinkerConfig.install(rootfs)
         val andoHostDir = store.andoHostDir(rootfs)
         val externalBinds = spawnBinds(rootfs)
@@ -134,6 +137,7 @@ class ChrootMethod(context: Context) : InstallationMethod, TerminalCapableMethod
             appendLine(
                 ChrootMounter.mountScript(
                     rootfs, appPaths.shareDir.absolutePath, andoHostDir, externalBinds,
+                    libhybrisDir = libhybrisDir,
                 ),
             )
             appendLine(execLine)
@@ -151,6 +155,25 @@ class ChrootMethod(context: Context) : InstallationMethod, TerminalCapableMethod
             cwd = rootfs,
         )
     }
+
+    /**
+     * Shared spawn prep: reject a conversion race, then repair/verify
+     * the TAWC files under the slot's id lock. A first spawn after an
+     * install (or a refresh interrupted by a force-stop) must not
+     * launch a guest whose `/usr/lib/hybris` is partial — libhybris
+     * would abort with "library … not found" and the shell would look
+     * healthy. Returns the host libhybris dir for the mount-script
+     * preflight (null when this ABI ships no asset).
+     */
+    private fun prepareSpawn(rootfs: String): String? {
+        val id = store.idForRootfs(rootfs) ?: return libhybrisHostDir()
+        DistroBusy.check(id)
+        TawcInstaller.ensureCurrent(appContext, store, id) { Log.i(TAG, it) }
+        return libhybrisHostDir()
+    }
+
+    private fun libhybrisHostDir(): String? =
+        File(appPaths.filesDir, "libhybris").takeIf { it.isDirectory }?.absolutePath
 
     /**
      * Load, fail-closed-validate, and chroot-compatibility-check the
@@ -208,5 +231,6 @@ class ChrootMethod(context: Context) : InstallationMethod, TerminalCapableMethod
 
     companion object {
         const val KEY = "chroot"
+        private const val TAG = "tawc-install"
     }
 }

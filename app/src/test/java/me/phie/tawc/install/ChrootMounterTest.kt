@@ -143,6 +143,7 @@ class ChrootMounterTest {
                 bind("/", "/android", ro = true),
             ),
             emulator = false,
+            libhybrisDir = "/data/files/libhybris",
         )
         val file = tmp.newFile("mounts.sh")
         file.writeText(script)
@@ -151,5 +152,51 @@ class ChrootMounterTest {
             .start()
         val output = proc.inputStream.bufferedReader().use { it.readText() }
         assertEquals(output, 0, proc.waitFor())
+    }
+
+    @Test
+    fun nonEmulatorScriptBindsConfigAndChecksApexContents() {
+        val script = ChrootMounter.mountScript(
+            rootfs = "/data/rootfs",
+            tawcShare = "/data/share",
+            emulator = false,
+            libhybrisDir = "/data/files/libhybris",
+        )
+        // Single-file bind of the boot-generated config, not the
+        // /linkerconfig directory.
+        assertTrue(script.contains("mount --bind /linkerconfig/ld.config.txt"))
+        // The old directory bind is not reintroduced.
+        assertTrue(!script.contains("\$ROOTFS/linkerconfig"))
+        // Apex submounts are judged by content, not directory existence.
+        assertTrue(script.contains("/apex/com.android.vndk.v*"))
+        assertTrue(script.contains("ls -A \"\$ROOTFS/apex/\$apex/lib64\""))
+        // Preflight exists and is host-gated.
+        assertTrue(script.contains("tawc-preflight: MISSING"))
+        assertTrue(script.contains("tawc-preflight: mounts under"))
+        assertTrue(script.contains("TAWC_SPAWN_DIAG"))
+        assertTrue(script.contains("/data/files/libhybris/libhybris/linker/q.so"))
+    }
+
+    @Test
+    fun emulatorScriptSkipsLibhybrisPreflightButStillBindsConfig() {
+        val script = ChrootMounter.mountScript(
+            rootfs = "/data/rootfs",
+            tawcShare = "/data/share",
+            emulator = true,
+            libhybrisDir = "/data/files/libhybris",
+        )
+        assertTrue(script.contains("mount --bind /linkerconfig/ld.config.txt"))
+        assertTrue(!script.contains("tawc-preflight"))
+    }
+
+    @Test
+    fun noLibhybrisAssetMeansNoPreflight() {
+        val script = ChrootMounter.mountScript(
+            rootfs = "/data/rootfs",
+            tawcShare = "/data/share",
+            emulator = false,
+            libhybrisDir = null,
+        )
+        assertTrue(!script.contains("tawc-preflight"))
     }
 }
