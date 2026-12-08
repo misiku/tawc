@@ -80,7 +80,7 @@ Tess's Android Wayland Compositor (TAWC) is an Android app plus rootfs/build scr
 - Never wipe `build/cache-proxy/cache/`; ask the user if manual cache cleanup is needed.
 
 ## Libhybris Fork
-- Fork: https://github.com/wmww/libhybris, pinned in `deps/deps.list`, local checkout `deps/libhybris`, docs in `deps/libhybris/TAWC_FORK.md`.
+- Fork: https://github.com/misiku/libhybris, pinned in `deps/deps.list`, local checkout `deps/libhybris`, docs in `deps/libhybris/TAWC_FORK.md`.
 - Build: `scripts/build-libhybris.sh [--clean]`. Output is packed as `assets/libhybris/arm64-v8a.tar`; runtime extraction plus `LibhybrisInstallProvider` copy it into each rootfs at `/usr/lib/hybris/` as real files.
 - Treat post-upstream libhybris history as a clean patch stack, not chronological history. Combine logical changes; old commits may be edited.
 - The final libhybris commit is always the `TAWC_FORK.md` commit. Changes to `TAWC_FORK.md` are amended into that final commit, not added as a new commit.

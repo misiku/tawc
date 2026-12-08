@@ -268,7 +268,7 @@ xdg toplevel list in `TawcState`.
 
 ## References
 
-- [wmww/libhybris](https://github.com/wmww/libhybris) -- our fork of libhybris (bionic compatibility layer), local checkout at `./deps/libhybris`
+- [misiku/libhybris](https://github.com/misiku/libhybris) -- our fork of libhybris (bionic compatibility layer), local checkout at `./deps/libhybris`
 - [Smithay](https://github.com/Smithay/smithay) -- Rust Wayland compositor library
 - [Xtr126/wlroots-android-bridge](https://github.com/Xtr126/wlroots-android-bridge)
 - [AHardwareBuffer NDK docs](https://developer.android.com/ndk/reference/group/a-hardware-buffer)

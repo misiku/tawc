@@ -67,7 +67,7 @@ for tool in autoreconf libtool wayland-scanner pkg-config make patchelf file; do
     }
 done
 
-# Vendored sources. libhybris is our fork (`wmww/libhybris`), our changes
+# Vendored sources. libhybris is our fork (`misiku/libhybris`), our changes
 # stack as clean commits on top of upstream — see AGENTS.md "Libhybris
 # fork" and `libhybris/TAWC_FORK.md`. android-headers is upstream Halium.
 # Both pins live in `deps/deps.list`; `dep_ensure` clones if missing
